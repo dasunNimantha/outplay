@@ -226,12 +226,16 @@ char *share_mount_script(const NetSource *source, const char *mount_dir) {
     if (source->protocol == SOURCE_SMB) {
         char *credentials = smb_credentials(source);
         char *quoted = shell_quote(credentials);
-        /* utf8 names need the kernel's nls_utf8, which a TV kernel may lack: then without it */
+        /* utf8 names need the kernel's nls_utf8, which a TV kernel may lack: then without it.
+           rsize: with the kernel's 4 MB default, decrypting one reply from a server that encrypts
+           (SMB3) needs a large contiguous block the TV's fragmented memory often lacks; the reply
+           is then dropped and the read waits for ever. soft and echo_interval make a lost reply
+           fail the read instead of hanging the player. */
         buf_printf(&script,
-                   "U=%s\n"
-                   "try -t cifs \"//$H/\"%s \"$D\" -o \"ro,$U,ip=$A,iocharset=utf8,noserverino\" || "
+                   "U=%s; O=ro,soft,echo_interval=10,rsize=1048576,noserverino\n"
+                   "try -t cifs \"//$H/\"%s \"$D\" -o \"$O,$U,ip=$A,iocharset=utf8\" || "
                    /* not again after a refused login: that only doubles the failed attempts on the server */
-                   "{ case \"$E\" in *read-only*|*ermission*) false ;; *) try -t cifs \"//$H/\"%s \"$D\" -o \"ro,$U,ip=$A,noserverino\" ;; esac; }\n",
+                   "{ case \"$E\" in *read-only*|*ermission*) false ;; *) try -t cifs \"//$H/\"%s \"$D\" -o \"$O,$U,ip=$A\" ;; esac; }\n",
                    quoted, path, path);
         free(quoted), free(credentials);
     } else {

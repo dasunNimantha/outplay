@@ -371,6 +371,7 @@ static void test_sources(void) {
     free(quoted);
     char *script = share_mount_script(&smb, "/var/palm/jail/x/tmp/net/smb-1");
     CHECK(strstr(script, "-t cifs") != NULL);
+    CHECK(strstr(script, "soft,echo_interval=10,rsize=1048576") != NULL); /* a lost reply fails the read, not hangs it */
     CHECK(strstr(script, "password=it'\\''s,,a secret") != NULL); /* quoted for sh, comma doubled for cifs */
     CHECK(script_parses(script));
     free(script);

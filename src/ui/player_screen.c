@@ -38,6 +38,10 @@
 #define MENU_MAX_ROWS (4 + 2 * PLAYER_MAX_TRACKS + 8)
 #define SUBTITLE_DELAY_STEP_MS 100
 #define SUBTITLE_DELAY_LIMIT_MS 10000
+/* The TV reports a frame as ready about this long before its picture processing puts it on the
+   panel (measured 140-238 ms on a 43UR7550, the same for H.264 and HEVC, 23.976-59.94 fps, local,
+   SMB and DLNA files). Subtitles are drawn at once on the UI layer, so they wait this much. */
+#define VIDEO_DISPLAY_LATENCY_MS 190
 
 typedef struct {
     SubtitleItem *item;
@@ -792,7 +796,8 @@ int player_screen_tick(void) {
     place_video_window();
     int64_t position = player_position_pts_ns(g.player);
     /* a positive delay shows subtitles later than the file says */
-    int64_t subtitle_clock = position >= 0 ? position - (int64_t)g_subtitle_delay_ms * NS_PER_MS : position;
+    int64_t subtitle_delay_ms = g_subtitle_delay_ms + (g.music ? 0 : VIDEO_DISPLAY_LATENCY_MS);
+    int64_t subtitle_clock = position >= 0 ? position - subtitle_delay_ms * NS_PER_MS : position;
     if (update_shown_subtitles(subtitle_clock)) g.dirty = true;
     if (g.music) { /* the visualizer, the bar and the lyrics move every frame */
         take_lyrics();
