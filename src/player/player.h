@@ -1,0 +1,83 @@
+#pragma once
+/* Plays one file or URL: FFmpeg demuxes it on the player thread, the TV's hardware pipeline decodes
+ * video (and the audio it supports), audio it doesn't support is decoded here and fed as PCM, and
+ * subtitles are decoded here for the UI to draw over the video. */
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "subtitles.h"
+
+typedef enum { PLAYER_OPENING, PLAYER_PLAYING, PLAYER_ENDED, PLAYER_FAILED } PlayerState;
+
+#define PLAYER_MAX_TRACKS 32
+#define PLAYER_MAX_CHAPTERS 64
+
+typedef struct {
+    int stream_index;
+    char label[112]; /* "English · DTS 5.1 · Commentary" */
+} PlayerTrack;
+
+typedef struct {
+    PlayerState state;
+    bool paused, seeking;
+    char error[200];
+    /* Content time: 0 is the start of the file (its first timestamp). */
+    int64_t duration_ns;
+    int64_t start_pts_ns; /* timestamp of content time 0, for subtitle timing */
+    int video_width, video_height;
+    double video_aspect; /* display aspect ratio (sample aspect applied) */
+    char video_desc[96], audio_desc[96];
+    char video_format[16]; /* "HEVC" */
+    int video_bit_depth;
+    char audio_format[48]; /* "DTS 5.1" */
+    bool audio_in_software;
+    int64_t buffered_pts_ns; /* the last video timestamp handed to the TV: how far ahead is loaded */
+    PlayerTrack audio_tracks[PLAYER_MAX_TRACKS];
+    int audio_track_count;
+    int audio_track_current; /* index into audio_tracks, -1 = none */
+    PlayerTrack subtitle_tracks[PLAYER_MAX_TRACKS];
+    int subtitle_track_count;
+    int subtitle_track_current; /* index into subtitle_tracks, -1 = off */
+    int64_t chapter_starts_ns[PLAYER_MAX_CHAPTERS]; /* content time */
+    int chapter_count;
+    /* Music: the file's tags ("" when it has none) and its sample rate. */
+    char meta_title[160], meta_artist[160], meta_album[160], meta_year[16];
+    int sample_rate;
+    /* Milliseconds since player_open, 0 until reached. */
+    int64_t opened_ms, loaded_ms, first_frame_ms;
+} PlayerStatus;
+
+typedef struct Player Player;
+
+#define PLAYER_TRACK_DEFAULT (-1)
+#define PLAYER_TRACK_OFF (-2)
+
+typedef struct {
+    int64_t start_ms;    /* content time to start at (resume, or reopening for an audio switch) */
+    int audio_stream;    /* stream index, or PLAYER_TRACK_DEFAULT */
+    int subtitle_stream; /* stream index, PLAYER_TRACK_DEFAULT or PLAYER_TRACK_OFF */
+} PlayerOptions;
+
+/* window_id: the exported video window the pipeline draws into. wake: called from other threads
+ * when the status changed (the UI redraws). */
+Player *player_open(const char *url, const PlayerOptions *options, const char *app_id, const char *window_id,
+                    void (*wake)(void));
+void player_status(Player *p, PlayerStatus *out);
+/* The stream timestamp being shown now (ns), or -1 before the first picture. */
+int64_t player_position_pts_ns(Player *p);
+/* Milliseconds since the TV last reported a new picture (-1 before the first): a long gap while
+   playing means the stream can't keep up. */
+int64_t player_frame_age_ms(Player *p);
+void player_toggle_pause(Player *p);
+/* Relative seeks accumulate while one is pending (holding the arrow key). */
+void player_seek_relative(Player *p, int64_t delta_ns);
+/* Content time to seek to (0 = the start). */
+void player_seek_to(Player *p, int64_t content_ns);
+/* Jumps to the next (direction > 0) or previous chapter; false when there is none. */
+bool player_seek_chapter(Player *p, int direction);
+/* track: index into PlayerStatus.subtitle_tracks, or -1 for off. */
+void player_select_subtitle(Player *p, int track);
+SubtitleQueue *player_subtitles(Player *p);
+/* Music: loudness in SPECTRUM_BANDS bands (spectrum.h) at what is being heard now; false before any. */
+bool player_spectrum(Player *p, uint8_t *bands);
+void player_close(Player *p);

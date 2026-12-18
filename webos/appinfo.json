@@ -1,0 +1,16 @@
+{
+  "id": "com.dasun.outplay",
+  "version": "0.7.0",
+  "vendor": "dasunNimantha",
+  "type": "native",
+  "main": "outplay",
+  "title": "Outplay",
+  "icon": "icon-v3.png",
+  "largeIcon": "largeIcon-v3.png",
+  "iconColor": "#FFFFFF",
+  "transparent": true,
+  "handlesRelaunch": false,
+  "requiredMemory": 120,
+  "splashBackground": "splash.png",
+  "splashColor": "#081133"
+}

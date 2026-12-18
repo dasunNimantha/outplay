@@ -1,0 +1,74 @@
+# Builds the TV package and publishes it as a GitHub release when a version tag (v0.7.0) is pushed.
+# Run by hand (workflow_dispatch) it only builds, and keeps the package as a workflow artifact.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # openlgtv/buildroot-nc4, the webOS Homebrew toolchain (its sysroot has LG's headers)
+  TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/2026.08-webos/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
+  TOOLCHAIN_SHA256: 2230a6351e5cce6fcb9d4fdcb4697335f223995401ef969c81744aaeb14c5344
+  ARES_CLI_VERSION: 3.2.6
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag matches appinfo.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("webos/appinfo.json"))["version"])')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "appinfo.json says $version, the tag is $GITHUB_REF_NAME"; exit 1; }
+
+      - name: Toolchain
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/toolchain.tar.gz" "$TOOLCHAIN_URL"
+          echo "$TOOLCHAIN_SHA256  $RUNNER_TEMP/toolchain.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/toolchain.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh"
+          echo "WEBOS_TOOLCHAIN=$RUNNER_TEMP/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: LG's packager
+        run: npm install -g "@webos-tools/cli@$ARES_CLI_VERSION"
+
+      - name: Bundled libraries (FFmpeg, libsmb2, libnfs)
+        run: |
+          tools/build-ffmpeg.sh
+          tools/build-deps.sh tv
+          tools/build-deps.sh host
+
+      - name: Tests
+        run: |
+          cmake -B build-host -S .
+          cmake --build build-host -j"$(nproc)" --target player_tests library_tests
+          cd build-host && ctest --output-on-failure
+
+      - name: Package
+        run: |
+          tools/package.sh
+          cd dist && sha256sum *.ipk > SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: outplay-ipk
+          path: dist/
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.ipk dist/SHA256SUMS \
+            --title "Outplay $GITHUB_REF_NAME" --notes-file docs/release-notes.md

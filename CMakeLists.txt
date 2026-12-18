@@ -1,0 +1,87 @@
+cmake_minimum_required(VERSION 3.16)
+project(outplay C CXX)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 17)
+
+# LG webOS TV:  tools/package.sh  (cmake -B build-tv -DOUTPLAY_WEBOS=ON -DCMAKE_TOOLCHAIN_FILE=<sdk>/share/buildroot/toolchainfile.cmake)
+# Host tests:   cmake -B build-host && cmake --build build-host && ctest --test-dir build-host
+option(OUTPLAY_WEBOS "Build for LG webOS (TV)" OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+
+# FFmpeg 5.0 public headers, for the host tests (codec ids and parameters only).
+set(FFMPEG_INCLUDE ${CMAKE_SOURCE_DIR}/third_party/ffmpeg-5.0/include)
+set_source_files_properties(third_party/cJSON.c PROPERTIES COMPILE_OPTIONS "-w")
+find_package(PkgConfig REQUIRED)
+
+if(OUTPLAY_WEBOS)
+  # The FFmpeg Outplay ships (tools/build-ffmpeg.sh), not the TV's: each webOS version has a different
+  # one, or none.
+  set(BUNDLED_FFMPEG ${CMAKE_SOURCE_DIR}/build-ffmpeg/install)
+  if(NOT EXISTS ${BUNDLED_FFMPEG}/lib/libavformat_outplay.so)
+    message(FATAL_ERROR "Run tools/build-ffmpeg.sh first: it builds the FFmpeg the package carries")
+  endif()
+  add_executable(outplay
+    src/main.c src/app.c src/platform_webos.c src/tv_settings_webos.c src/usb_access_webos.c src/root_exec_webos.c src/net_share_webos.c src/capabilities_webos.c
+    src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
+    src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
+    src/ui/gfx.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c
+    src/player/player.c src/player/media_info.c src/player/subtitles.c src/player/spectrum.c src/player/pipeline.cpp
+    third_party/cJSON.c)
+  target_compile_definitions(outplay PRIVATE OUTPLAY_WEBOS=1)
+  target_include_directories(outplay PRIVATE ${BUNDLED_FFMPEG}/include
+    ${CMAKE_SYSROOT}/usr/include/glib-2.0 ${CMAKE_SYSROOT}/usr/lib/glib-2.0/include)
+  set(FFMPEG_LIBS avformat avcodec avutil swresample swscale)
+  foreach(library ${FFMPEG_LIBS})
+    target_link_libraries(outplay PRIVATE ${BUNDLED_FFMPEG}/lib/lib${library}_outplay.so)
+  endforeach()
+  # SMB and NFS without root (tools/build-deps.sh)
+  set(NET_DEPS ${CMAKE_SOURCE_DIR}/build-deps/tv)
+  if(NOT EXISTS ${NET_DEPS}/lib/libsmb2.a)
+    message(FATAL_ERROR "Run tools/build-deps.sh tv first: it builds libsmb2 and libnfs")
+  endif()
+  target_include_directories(outplay PRIVATE ${NET_DEPS}/include)
+  target_link_libraries(outplay PRIVATE ${NET_DEPS}/lib/libsmb2.a ${NET_DEPS}/lib/libnfs.a)
+  target_link_libraries(outplay PRIVATE SDL2 GLESv2 wayland-client luna-service2 playerAPIs glib-2.0 dl pthread m)
+  # LG's libraries' own dependencies are on the TV, not in the SDK sysroot. The bundled FFmpeg is found
+  # in the package's lib/ folder.
+  target_link_options(outplay PRIVATE -Wl,--as-needed -Wl,--allow-shlib-undefined -static-libgcc)
+  set_target_properties(outplay PROPERTIES SKIP_BUILD_RPATH TRUE) # no laptop paths in the binary
+  target_link_options(outplay PRIVATE "LINKER:-rpath,\$ORIGIN/lib")
+  add_custom_command(TARGET outplay POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:outplay>/assets)
+else()
+  # Laptop preview: the real UI with a stand-in player (tools/preview.sh). Needs SDL2 and FFmpeg
+  # development files for SDL windows and HTTP (DLNA, posters).
+  pkg_check_modules(PREVIEW IMPORTED_TARGET sdl2 libavformat libavcodec libswscale libavutil)
+  if(PREVIEW_FOUND)
+    add_executable(outplay-preview
+      src/main.c src/app.c src/platform_desktop.c src/tv_settings_desktop.c src/usb_access_desktop.c src/net_share_desktop.c src/capabilities_desktop.c
+      src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
+      src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
+      src/ui/gfx.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c
+      src/player/subtitles.c src/player/spectrum.c tools/preview/preview_player.c
+      third_party/cJSON.c)
+    target_include_directories(outplay-preview PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
+    target_link_libraries(outplay-preview PRIVATE PkgConfig::PREVIEW ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
+      ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
+    add_custom_command(TARGET outplay-preview POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:outplay-preview>/assets)
+  endif()
+  enable_testing()
+  add_executable(player_tests tests/player_tests.c src/player/media_info.c src/player/subtitles.c src/player/spectrum.c src/core/util.c)
+  target_include_directories(player_tests PRIVATE ${FFMPEG_INCLUDE})
+  target_link_libraries(player_tests PRIVATE pthread m)
+  add_test(NAME player_tests COMMAND player_tests)
+  # The tests cover upnp.c's parsers; http_fetch (FFmpeg's HTTP) is stubbed out.
+  add_executable(library_tests tests/library_tests.c tests/http_stub.c src/core/util.c src/core/url.c src/core/xml.c
+    src/core/resume.c src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/lyrics.c
+    src/library/vfs.c third_party/cJSON.c)
+  target_include_directories(library_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
+  target_link_libraries(library_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m)
+  add_test(NAME library_tests COMMAND library_tests)
+endif()

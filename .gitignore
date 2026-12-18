@@ -1,0 +1,8 @@
+build-*/
+dist/
+tvlibs/
+testmedia/
+third_party/src/
+tools/local.env
+HANDOFF.md
+docs/design/
