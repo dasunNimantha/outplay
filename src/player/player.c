@@ -148,7 +148,14 @@ static const char *language_name(const char *code) {
         {"nld", "Dutch"}, {"fin", "Finnish"}, {"fre", "French"}, {"fra", "French"}, {"ger", "German"},
         {"deu", "German"}, {"jpn", "Japanese"}, {"nob", "Norwegian"}, {"nor", "Norwegian"}, {"por", "Portuguese"},
         {"spa", "Spanish"}, {"swe", "Swedish"}, {"ita", "Italian"}, {"kor", "Korean"}, {"rus", "Russian"},
-        {"sin", "Sinhala"}, {"tam", "Tamil"}, {"hin", "Hindi"}, {"ara", "Arabic"}};
+        {"sin", "Sinhala"}, {"tam", "Tamil"}, {"hin", "Hindi"}, {"ara", "Arabic"}, {"pol", "Polish"},
+        {"cze", "Czech"}, {"ces", "Czech"}, {"gre", "Greek"}, {"ell", "Greek"}, {"heb", "Hebrew"}, {"hun", "Hungarian"},
+        {"ind", "Indonesian"}, {"tur", "Turkish"}, {"tha", "Thai"}, {"vie", "Vietnamese"}, {"ukr", "Ukrainian"},
+        {"rum", "Romanian"}, {"ron", "Romanian"}, {"bul", "Bulgarian"}, {"hrv", "Croatian"}, {"srp", "Serbian"},
+        {"slv", "Slovenian"}, {"slo", "Slovak"}, {"slk", "Slovak"}, {"cat", "Catalan"}, {"may", "Malay"},
+        {"msa", "Malay"}, {"per", "Persian"}, {"fas", "Persian"}, {"ben", "Bengali"}, {"urd", "Urdu"},
+        {"tel", "Telugu"}, {"mal", "Malayalam"}, {"est", "Estonian"}, {"lav", "Latvian"}, {"lit", "Lithuanian"},
+        {"ice", "Icelandic"}, {"isl", "Icelandic"}, {"fil", "Filipino"}};
     for (size_t i = 0; code && i < ARRAY_LEN(LANGUAGES); i++)
         if (strcmp(code, LANGUAGES[i].code) == 0) return LANGUAGES[i].name;
     return code;

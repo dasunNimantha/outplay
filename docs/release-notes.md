@@ -2,8 +2,9 @@ Outplay is a media player for LG webOS TVs (webOS 5 and later): films and series
 video decoding, music, photos and PDFs, from USB drives, the TV's storage, DLNA servers (Plex,
 Jellyfin, MiniDLNA), SMB shares and NFS exports.
 
-**New in 0.7.1:** folders are drawn as a white folder on frosted glass instead of amber on a dark
-tile; the README has screenshots.
+**New in 0.7.2:** six themes (Sky, Graphite, Slate, Dusk, Aurora, Ember) in a new Settings
+section; films on a network share show their stills on the home screen right after starting;
+more subtitle and audio languages are named (Polish, Czech, Greek and others).
 
 **Install** `com.dasun.outplay_<version>_arm.ipk` (below):
 

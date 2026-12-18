@@ -4,7 +4,7 @@ A fast native media player for LG webOS TVs (webOS 5 and later; built and tested
 webOS 10.3.2). It opens a file and plays it: no library, no accounts. The aim is every video, audio
 and subtitle format, starting instantly, plus music, photos and PDFs.
 
-![Home screen on the TV: TV storage and an SMB share, with three films to pick up where you left off](docs/screenshots/home.jpg)
+![Home screen on the TV: TV storage, an unplugged USB drive, a Plex server and an SMB share, with three films to pick up where you left off](docs/screenshots/home.jpg)
 
 ## Screenshots
 
@@ -12,6 +12,10 @@ Taken on an LG 43UR7550 (webOS 10.3.2), playing from an SMB share.
 
 | | |
 |---|---|
+| ![Sintel playing with the controls showing](docs/screenshots/player.jpg) | ![Quick settings over the film: subtitles, audio track, subtitle size and timing, picture mode, sound out and sleep timer](docs/screenshots/player-options.jpg) |
+| Films play on the TV's own hardware decoder, with badges for the format and the time it ends. | ↑/↓ opens Quick settings: subtitles, audio track, subtitle size and timing, and the TV's picture mode, sound output and sleep timer. |
+| ![The subtitle list with eight languages](docs/screenshots/player-subtitles.jpg) | |
+| Every subtitle and audio track in the file, by language. | |
 | ![A folder of films in the grid view, with a still from each](docs/screenshots/folder-grid.jpg) | ![The same folder in the list view](docs/screenshots/folder-list.jpg) |
 | Folders show a still from each film; Green switches grid, compact and list views. | List view. |
 | ![Music player with the album cover, tags, a spectrum, shuffle and repeat](docs/screenshots/music.jpg) | ![A folder of photos in the grid view](docs/screenshots/photos.jpg) |
