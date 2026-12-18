@@ -24,6 +24,7 @@
 #include "font.h"
 #include "gfx.h"
 #include "icons.h"
+#include "images.h"
 #include "motion.h"
 #include "source_form.h"
 #include "theme.h"
@@ -396,6 +397,7 @@ static void on_share_mounted(void *context, bool ok, const char *path, const cha
         share->mounted = ok;
         snprintf(share->path, sizeof share->path, "%s", path);
         snprintf(share->error, sizeof share->error, "%s", ok ? "" : error);
+        if (ok) images_retry_under(path);
         Place *place = current();
         if (g.depth > 0 && str_eq(place->share_id, share->id) && !place->location) { /* the folder screen waits for it */
             if (ok) {

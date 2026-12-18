@@ -409,6 +409,22 @@ static void evict_one(void) {
     g_ntex--;
 }
 
+void images_retry_under(const char *folder) {
+    size_t length = strlen(folder);
+    const char *k;
+    void *v;
+    pthread_mutex_lock(&g_mu);
+    STRMAP_FOREACH(&g_map, k, v) {
+        Entry *e = v;
+        const char *path = str_starts(k, FRAME_PREFIX) ? k + strlen(FRAME_PREFIX) : k;
+        if (e && e->state == IMAGE_FAILED && strncmp(path, folder, length) == 0 && (path[length] == '/' || !path[length])) {
+            e->state = IMAGE_LOADING;
+            e->queued = false;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 bool images_pump(void) {
     int budget = 8; /* uploads per frame */
     bool any = false;

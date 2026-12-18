@@ -14,5 +14,7 @@ ImageState image_get(const char *source, const Tex **out);
 /* Sources: an http(s) URL, a local picture path, or "frame:<video path>|<mtime>|<size>" for a still
    taken from the video itself. Stills are not made while paused (during playback). */
 void images_pause_frames(bool paused);
+/* Loads again the images under folder that failed, e.g. stills asked for before a share was mounted there. */
+void images_retry_under(const char *folder);
 /* Main thread: uploads decoded images; true if any arrived. */
 bool images_pump(void);
