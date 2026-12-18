@@ -4,20 +4,24 @@ A fast native media player for LG webOS TVs (webOS 5 and later; built and tested
 webOS 10.3.2). It opens a file and plays it: no library, no accounts. The aim is every video, audio
 and subtitle format, starting instantly, plus music, photos and PDFs.
 
-![Home screen: a USB drive and an SMB share, with films to pick up where you left off](docs/screenshots/home.jpg)
+![Home screen on the TV: TV storage and an SMB share, with three films to pick up where you left off](docs/screenshots/home.jpg)
 
 ## Screenshots
 
+Taken on an LG 43UR7550 (webOS 10.3.2), playing from an SMB share.
+
 | | |
 |---|---|
-| ![A folder of home videos in the grid view, with stills from each file](docs/screenshots/folder-grid.jpg) | ![The same folder in the list view](docs/screenshots/folder-list.jpg) |
-| Folders show a still from each video; Green switches grid, compact and list views. | List view. |
-| ![Music player with album art, lyrics, a spectrum and shuffle and repeat](docs/screenshots/music.jpg) | ![Photo viewer showing a picture with its details](docs/screenshots/photo-viewer.jpg) |
-| Music with cover art, synced lyrics, a spectrum, shuffle and repeat. | Photos with a slideshow; PDFs open the same way. |
-| ![Form to add an SMB share](docs/screenshots/add-source.jpg) | |
-| Add a DLNA server, SMB share or NFS export, no root needed. | |
+| ![A folder of films in the grid view, with a still from each](docs/screenshots/folder-grid.jpg) | ![The same folder in the list view](docs/screenshots/folder-list.jpg) |
+| Folders show a still from each film; Green switches grid, compact and list views. | List view. |
+| ![Music player with the album cover, tags, a spectrum, shuffle and repeat](docs/screenshots/music.jpg) | ![A folder of photos in the grid view](docs/screenshots/photos.jpg) |
+| Music with cover art, tags, a spectrum, shuffle and repeat. | Photos and PDFs open from any source. |
+| ![Photo viewer showing Saturn with its details](docs/screenshots/photo-viewer.jpg) | ![Form to add an SMB share](docs/screenshots/add-source.jpg) |
+| Photo viewer with a slideshow. | Add a DLNA server, SMB share or NFS export, no root needed. |
 
-The pictures use generated demo files.
+The media in the pictures is free to share: *Big Buck Bunny*, *Elephants Dream*, *Sintel* and
+*Tears of Steel* by the Blender Foundation (CC BY), the *Elephants Dream* score by Jan Morgenstern
+(CC BY-NC-ND 2.5), and NASA photographs (public domain, via Wikimedia Commons).
 
 ## Install
 
