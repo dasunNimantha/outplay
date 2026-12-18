@@ -15,6 +15,8 @@ and subtitle format, starting instantly, plus music, photos and PDFs.
 | ![Music player](docs/screenshots/music.jpg) | ![Photos folder](docs/screenshots/photos.jpg) |
 | ![Photo viewer](docs/screenshots/photo-viewer.jpg) | ![Adding a network source](docs/screenshots/add-source.jpg) |
 
+![Theme settings](docs/screenshots/themes.jpg)
+
 Media: Blender Foundation open films (CC BY), *Elephants Dream* score by Jan Morgenstern
 (CC BY-NC-ND 2.5), NASA photos (public domain).
 
