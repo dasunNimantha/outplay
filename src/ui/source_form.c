@@ -511,7 +511,7 @@ static void lift_end(void) { gfx_scale(0, 0, 1); }
 /* lift: 0 rest, 1 focused. */
 static void draw_pill(float x, float y, float w, float h, const char *label, bool selected, float lift, bool accent, float alpha) {
     Color rest = selected ? (accent ? COLOR_ACCENT : HEX(0xFFFFFF33)) : HEX(0xFFFFFF14);
-    Color text = mix(selected ? COLOR_TEXT : COLOR_DIM, COLOR_ON_FOCUS, lift);
+    Color text = mix(selected ? (accent ? COLOR_ON_ACCENT : COLOR_TEXT) : COLOR_DIM, COLOR_ON_FOCUS, lift);
     lift_begin(x, y, w, h, lift, h / 2, alpha);
     gfx_rrect(x, y, w, h, h / 2, fade(mix(rest, COLOR_FOCUS, lift), alpha));
     text_draw_fit(FONT_BOLD, 26, x + 16, y + (h - text_line_height(FONT_BOLD, 26)) / 2, w - 32, 1, fade(text, alpha), label);
@@ -582,7 +582,7 @@ FormAction source_form_pointer(float px, float py, bool click) {
 static void draw_panel(float alpha) {
     float top = panel_top(alpha);
     gfx_shadow(PANEL_X, top + 30, PANEL_W, panel_height(), 40, 80, fade(HEX(0x000000A0), alpha));
-    gfx_frost_rrect(PANEL_X, top, PANEL_W, panel_height(), 40, fade(HEX(0x222B52FA), alpha), fade(HEX(0x151B38FA), alpha));
+    gfx_frost_rrect(PANEL_X, top, PANEL_W, panel_height(), 40, fade(g_theme->panel_top, alpha), fade(g_theme->panel_bottom, alpha));
     gfx_rrect_stroke(PANEL_X, top, PANEL_W, panel_height(), 40, 1.5f, fade(COLOR_CARD_EDGE, alpha));
     float x = PANEL_X + PANEL_PAD;
     text_draw(FONT_DISPLAY, 42, x, top + 48, fade(COLOR_TEXT, alpha), f.existing ? "Edit network source" : "Add a network source");
@@ -641,7 +641,7 @@ static void draw_keyboard(float rise) {
     if (field < 0) return;
     float top = UI_H - OSK_PANEL_H * rise;
     gfx_shadow(0, top - 20, UI_W, OSK_PANEL_H + 40, 0, 60, HEX(0x00000090));
-    gfx_frost_rrect(0, top, UI_W, OSK_PANEL_H + 40, 40, HEX(0x1C2449FC), HEX(0x10152EFC));
+    gfx_frost_rrect(0, top, UI_W, OSK_PANEL_H + 40, 40, g_theme->keyboard_top, g_theme->keyboard_bottom);
     text_draw(FONT_BOLD, 26, OSK_X, top + 34, COLOR_DIM, field_label((Field)field));
     gfx_rrect(OSK_X, top + 78, OSK_W, 80, 24, COLOR_FOCUS);
     draw_value((Field)field, OSK_X, top + 78, OSK_W, 80, true, true, 1);
@@ -655,7 +655,7 @@ static void draw_keyboard(float rise) {
             float lift = f.key_lift[row][col].value;
             bool lit = key->action == OSK_SHIFT && f.shift;
             Color rest = lit ? COLOR_ACCENT : key->action == OSK_CHAR ? HEX(0xFFFFFF1C) : HEX(0xFFFFFF10);
-            Color ink = mix(COLOR_TEXT, COLOR_ON_FOCUS, lift);
+            Color ink = mix(lit ? COLOR_ON_ACCENT : COLOR_TEXT, COLOR_ON_FOCUS, lift);
             lift_begin(x, y, w, OSK_KEY_H, lift, 16, 1);
             gfx_rrect(x, y, w, OSK_KEY_H, 16, mix(rest, COLOR_FOCUS, lift));
             if (key->action == OSK_SHIFT) {
@@ -677,7 +677,7 @@ static void draw_keyboard(float rise) {
 void source_form_draw(void) {
     if (!f.open) return;
     float alpha = CLAMP(f.appear.value, 0, 1);
-    gfx_rect(0, 0, UI_W, UI_H, fade(HEX(0x05081AB8), alpha));
+    gfx_rect(0, 0, UI_W, UI_H, fade(g_theme->scrim, alpha));
     draw_panel(alpha);
     if (f.keyboard) draw_keyboard(CLAMP(f.keyboard_rise.value, 0, 1));
 }

@@ -1261,7 +1261,7 @@ static void draw_menu(void) {
         } else {
             float circle = 64, circle_x = panel_x + 36, circle_y = y + (row_h - 10 - circle) / 2;
             gfx_rrect(circle_x, circle_y, circle, circle, circle / 2, focused ? COLOR_ACCENT : HEX(0xFFFFFF1A));
-            icon_draw(icon, circle_x + circle / 2, circle_y + circle / 2, 30, focused ? COLOR_TEXT : COLOR_DIM);
+            icon_draw(icon, circle_x + circle / 2, circle_y + circle / 2, 30, focused ? COLOR_ON_ACCENT : COLOR_DIM);
             text_x = circle_x + circle + 20;
             float text_w = panel_w - (text_x - panel_x) - 40 - (menu_row_adjustable(row) ? 56 : 0);
             text_draw_fit(FONT_DISPLAY_SEMI, 27, text_x, y + 16, text_w, 0, text, title);
@@ -1372,17 +1372,17 @@ static void draw_music_backdrop(void) {
     }
     Color tint = poster_tint(g.art, g.title);
     tint.a = 110;
-    gfx_rect(0, 0, UI_W, UI_H, HEX(0x070B22C4));
+    gfx_rect(0, 0, UI_W, UI_H, with_alpha(g_theme->music_shade, 0.77f));
     gfx_shadow(-300, -300, 1400, 1300, 600, 500, tint);
-    gfx_shadow(UI_W - 900, 400, 1100, 900, 500, 500, HEX(0x6A35E040));
-    gfx_gradient(0, UI_H - 260, UI_W, 260, HEX(0x070B2200), HEX(0x070B22E0), true);
+    gfx_shadow(UI_W - 900, 400, 1100, 900, 500, 500, with_alpha(g_theme->music_glow, 0.25f));
+    gfx_gradient(0, UI_H - 260, UI_W, 260, with_alpha(g_theme->music_shade, 0), with_alpha(g_theme->music_shade, 0.88f), true);
 }
 
 static void draw_visualizer(float x, float y, float w, float h, float alpha) {
     const float gap = 6, bar_w = (w - (SPECTRUM_BANDS - 1) * gap) / SPECTRUM_BANDS;
     for (int i = 0; i < SPECTRUM_BANDS; i++) {
         float level = CLAMP(g.bars[i], 0, 1), bar_h = MAX(bar_w, h * level);
-        Color color = mix_color(HEX(0x5AA2FFFF), HEX(0x9B6BFFFF), (float)i / SPECTRUM_BANDS);
+        Color color = mix_color(g_theme->spectrum_low, g_theme->spectrum_high, (float)i / SPECTRUM_BANDS);
         color.a = (uint8_t)(color.a * alpha * (0.45f + 0.55f * level));
         gfx_rrect(x + i * (bar_w + gap), y + h - bar_h, bar_w, bar_h, bar_w / 2, color);
     }
@@ -1423,7 +1423,7 @@ static void draw_music_button(int button, Icon icon, bool active) {
     if (lift > 0.01f) gfx_shadow(cx - r, CONTROLS_Y - r + 10 * lift, 2 * r, 2 * r, r, 30, with_alpha(HEX(0x00000090), lift));
     Color rest = button == MUSIC_PLAY ? COLOR_ACCENT : HEX(0xFFFFFF1C);
     gfx_rrect(cx - r, CONTROLS_Y - r, 2 * r, 2 * r, r, mix_color(rest, COLOR_FOCUS, lift));
-    Color ink = mix_color(active || button == MUSIC_PLAY || button == MUSIC_PREVIOUS || button == MUSIC_NEXT ? COLOR_TEXT : COLOR_DIM,
+    Color ink = mix_color(button == MUSIC_PLAY ? COLOR_ON_ACCENT : active || button == MUSIC_PREVIOUS || button == MUSIC_NEXT ? COLOR_TEXT : COLOR_DIM,
                           COLOR_ON_FOCUS, lift);
     if (active && lift < 0.5f && button != MUSIC_PLAY) ink = COLOR_ACCENT;
     icon_draw(icon, cx, CONTROLS_Y, r * (button == MUSIC_PLAY ? 0.78f : 0.82f), ink);
@@ -1477,7 +1477,7 @@ static void draw_now_playing(int64_t position) {
     bool seek_focus = g.music_focus == MUSIC_SEEK;
     float bar_h = seek_focus ? 14 : 8, fraction = duration > 0 ? CLAMP((float)elapsed / duration, 0, 1) : 0;
     gfx_rrect(RIGHT_X, SEEK_Y - bar_h / 2, RIGHT_W, bar_h, bar_h / 2, HEX(0xFFFFFF2E));
-    gfx_rrect_hgradient(RIGHT_X, SEEK_Y - bar_h / 2, MAX(bar_h, RIGHT_W * fraction), bar_h, bar_h / 2, HEX(0x5AA2FFFF), HEX(0x9B6BFFFF));
+    gfx_rrect_hgradient(RIGHT_X, SEEK_Y - bar_h / 2, MAX(bar_h, RIGHT_W * fraction), bar_h, bar_h / 2, g_theme->spectrum_low, g_theme->spectrum_high);
     if (seek_focus) {
         float knob_x = RIGHT_X + RIGHT_W * fraction;
         gfx_shadow(knob_x - 14, SEEK_Y - 10, 28, 28, 14, 16, HEX(0x00000090));

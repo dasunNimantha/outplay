@@ -71,6 +71,14 @@ void icon_draw(Icon icon, float cx, float cy, float size, Color c) {
     case ICON_GRID:
         for (int i = 0; i < 4; i++) gfx_rrect(cx + (i % 2 ? 1 : -9) * u, cy + (i / 2 ? 1 : -9) * u, 8 * u, 8 * u, 2 * u, c);
         break;
+    case ICON_SETTINGS: /* a gear: eight teeth around a ring */
+        for (int tooth = 0; tooth < 8; tooth++) {
+            float angle = tooth * 3.14159265f / 4;
+            thick_line(cx + cosf(angle) * 7 * u, cy + sinf(angle) * 7 * u, cx + cosf(angle) * 11 * u, cy + sinf(angle) * 11 * u, 3.4f * u, c);
+        }
+        gfx_rrect_stroke(cx - 7.5f * u, cy - 7.5f * u, 15 * u, 15 * u, 7.5f * u, 2.6f * u, c);
+        gfx_rrect_stroke(cx - 3 * u, cy - 3 * u, 6 * u, 6 * u, 3 * u, 2 * u, c);
+        break;
     case ICON_CLOCK:
         gfx_rrect_stroke(cx - 10 * u, cy - 10 * u, 20 * u, 20 * u, 10 * u, 2.2f * u, c);
         thick_line(cx, cy - 6 * u, cx, cy + 1 * u, 2.2f * u, c);

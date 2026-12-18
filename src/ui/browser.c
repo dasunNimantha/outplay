@@ -41,6 +41,10 @@
 #define MAX_SHARES 32
 /* visible_cards: the "add a network source" card */
 #define ADD_CARD (-1)
+/* Settings shows one card per theme; the cards list holds them as THEME_CARD(index). */
+#define THEME_CARD(index) (-2 - (index))
+#define IS_THEME_CARD(card) ((card) <= -2)
+#define THEME_OF_CARD(card) (-2 - (card))
 
 /* ---- layout (virtual 1920x1080) */
 
@@ -69,7 +73,7 @@ static const char *const VIEW_KEYS[VIEW_COUNT] = {"grid", "compact", "list"};
 #define FOCUS_HEADER (-1)
 
 typedef enum { PLACE_HOME, PLACE_FOLDER, PLACE_UPNP } PlaceKind;
-typedef enum { RAIL_ALL, RAIL_DRIVES, RAIL_NETWORK, RAIL_RECENT, RAIL_COUNT } RailItem;
+typedef enum { RAIL_ALL, RAIL_DRIVES, RAIL_NETWORK, RAIL_RECENT, RAIL_SETTINGS, RAIL_COUNT } RailItem;
 typedef enum { ZONE_RAIL, ZONE_CARDS, ZONE_RECENT } Zone;
 
 typedef struct {
@@ -355,6 +359,7 @@ static void describe_saved_server(int source_index) {
 }
 
 static void load_prefs(void);
+static void save_prefs(void);
 
 /* ---- SMB shares and NFS exports */
 
@@ -682,6 +687,10 @@ static bool is_network(const Entry *entry) { return entry->kind == ENTRY_SERVER 
 static int visible_cards(int *out) {
     if (g.rail == RAIL_RECENT) return 0;
     int count = 0;
+    if (g.rail == RAIL_SETTINGS) {
+        for (int i = 0; i < theme_count() && count < MAX_ITEMS; i++) out[count++] = THEME_CARD(i);
+        return count;
+    }
     for (int i = 0; i < g.sources.count && count < MAX_ITEMS; i++) {
         bool network = is_network(&g.sources.items[i]);
         if (g.rail == RAIL_ALL || (g.rail == RAIL_DRIVES && !network) || (g.rail == RAIL_NETWORK && network)) out[count++] = i;
@@ -987,6 +996,7 @@ static void open_form(int source_index) {
 }
 
 static void edit_card(int card) {
+    if (IS_THEME_CARD(card)) return;
     if (card == ADD_CARD) {
         open_form(-1);
         return;
@@ -997,6 +1007,12 @@ static void edit_card(int card) {
 }
 
 static BrowserAction open_card(int card, BrowserChoice *choice) {
+    if (IS_THEME_CARD(card)) {
+        theme_use(THEME_OF_CARD(card));
+        save_prefs();
+        g.dirty = true;
+        return BROWSER_NOTHING;
+    }
     if (card == ADD_CARD) {
         open_form(-1);
         return BROWSER_NOTHING;
@@ -1032,7 +1048,7 @@ static void focus_source(int source_index) {
     int cards[MAX_ITEMS];
     int count = visible_cards(cards);
     for (int i = 0; i < count; i++)
-        if (cards[i] != ADD_CARD && g.sources.items[cards[i]].source_index == source_index) g.card_focus = i;
+        if (cards[i] >= 0 && g.sources.items[cards[i]].source_index == source_index) g.card_focus = i;
     clamp_home_focus();
 }
 
@@ -1225,6 +1241,7 @@ static void activate_header_item(int item) {
 static void save_prefs(void) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "view", VIEW_KEYS[g.view]);
+    cJSON_AddStringToObject(root, "theme", g_theme->id);
     char *text = cJSON_PrintUnformatted(root);
     if (text) file_write_atomic(g.prefs_path, text, strlen(text));
     free(text);
@@ -1237,6 +1254,8 @@ static void load_prefs(void) {
     const cJSON *view = cJSON_GetObjectItemCaseSensitive(root, "view");
     for (int i = 0; i < VIEW_COUNT; i++)
         if (cJSON_IsString(view) && strcmp(view->valuestring, VIEW_KEYS[i]) == 0) g.view = (FolderView)i;
+    const cJSON *theme = cJSON_GetObjectItemCaseSensitive(root, "theme");
+    if (cJSON_IsString(theme)) theme_use_id(theme->valuestring);
     cJSON_Delete(root);
     free(text);
 }
@@ -1605,9 +1624,9 @@ static void format_ago(int64_t then_ms, char *out, size_t size) {
 static void draw_background(void) {
     gfx_clear(COLOR_BACKGROUND);
     /* the sky: a bright blue glow from the top right, violet from the bottom left */
-    gfx_shadow(UI_W - 1000, -760, 1700, 1300, 650, 520, HEX(0x2F5BFFB0));
-    gfx_shadow(-420, 560, 1200, 900, 450, 420, HEX(0x6A35E090));
-    gfx_shadow(500, 300, 900, 600, 300, 400, HEX(0x1C3FC040));
+    gfx_shadow(UI_W - 1000, -760, 1700, 1300, 650, 520, g_theme->sky_main);
+    gfx_shadow(-420, 560, 1200, 900, 450, 420, g_theme->sky_side);
+    gfx_shadow(500, 300, 900, 600, 300, 400, g_theme->sky_fill);
 }
 
 static void draw_progress(float x, float y, float w, float fraction) {
@@ -1640,11 +1659,11 @@ static void draw_app_logo(float x, float y, float size) {
 }
 
 static void draw_rail(void) {
-    gfx_gradient(0, 0, RAIL_W + 60, UI_H, HEX(0x0710348C), HEX(0x07103400), false);
+    gfx_gradient(0, 0, RAIL_W + 60, UI_H, g_theme->rail_shade, with_alpha(g_theme->rail_shade, 0), false);
     draw_app_logo(72, 62, 52);
     text_draw(FONT_DISPLAY, 46, 140, 58, COLOR_TEXT, "Outplay");
-    static const char *const LABELS[RAIL_COUNT] = {"All sources", "Drives", "Network", "Recent"};
-    static const Icon ICONS[RAIL_COUNT] = {ICON_GRID, ICON_DRIVE, ICON_SERVER, ICON_CLOCK};
+    static const char *const LABELS[RAIL_COUNT] = {"All sources", "Drives", "Network", "Recent", "Settings"};
+    static const Icon ICONS[RAIL_COUNT] = {ICON_GRID, ICON_DRIVE, ICON_SERVER, ICON_CLOCK, ICON_SETTINGS};
     int counts[RAIL_COUNT] = {g.sources.count, 0, 0, g.recent.count};
     for (int i = 0; i < g.sources.count; i++) counts[is_network(&g.sources.items[i]) ? RAIL_NETWORK : RAIL_DRIVES]++;
     bool rail_focused = g.zone == ZONE_RAIL;
@@ -1657,6 +1676,7 @@ static void draw_rail(void) {
         Color color = selected && rail_focused ? COLOR_ON_FOCUS : selected || g.rail_hover == i ? COLOR_TEXT : COLOR_DIM;
         icon_draw(ICONS[i], 120, y + 36, 30, color);
         text_draw(FONT_BOLD, 30, 156, y + 15, color, LABELS[i]);
+        if (i == RAIL_SETTINGS) continue; /* a section, not a count of things */
         char count[16];
         snprintf(count, sizeof count, "%d", counts[i]);
         text_draw_fit(FONT_BOLD, 24, RAIL_W - 140, y + 20, 80, 2, with_alpha(color, 0.75f), count);
@@ -1713,8 +1733,8 @@ static void source_status(const Entry *entry, const char **label, Color *dot, ch
 static void draw_source_card(const Entry *entry, float x, float y, float w, float zoom, bool focused) {
     const float h = CARD_H, radius = 30;
     card_begin(x, y, w, h, radius, zoom, focused);
-    gfx_rrect(x + 30, y + 28, 72, 72, 22, focused ? HEX(0xE3ECFFFF) : COLOR_ACCENT_SOFT);
-    icon_draw(entry_icon(entry), x + 66, y + 64, 40, focused ? HEX(0x1B4FC9FF) : HEX(0x8FC0FFFF));
+    gfx_rrect(x + 30, y + 28, 72, 72, 22, focused ? g_theme->accent_tile : COLOR_ACCENT_SOFT);
+    icon_draw(entry_icon(entry), x + 66, y + 64, 40, focused ? g_theme->on_accent_tile : g_theme->accent_light);
     const char *status;
     Color dot;
     char detail[160];
@@ -1733,9 +1753,61 @@ static void draw_add_card(float x, float y, float w, float zoom, bool focused) {
     card_begin(x, y, w, h, radius, zoom, focused);
     if (!focused) gfx_rrect_stroke(x + 3, y + 3, w - 6, h - 6, radius - 3, 2, HEX(0xFFFFFF2A));
     gfx_rrect(x + 30, y + 28, 72, 72, 36, focused ? COLOR_ACCENT : COLOR_ACCENT_SOFT);
-    icon_draw(ICON_PLUS, x + 66, y + 64, 34, focused ? COLOR_TEXT : HEX(0x8FC0FFFF));
+    icon_draw(ICON_PLUS, x + 66, y + 64, 34, focused ? COLOR_ON_ACCENT : g_theme->accent_light);
     text_draw_fit(FONT_DISPLAY_SEMI, 32, x + 30, y + 140, w - 60, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, "Add a source");
     text_draw_fit(FONT_SEMIBOLD, 22, x + 30, y + 190, w - 60, 0, focused ? COLOR_ON_FOCUS_DIM : COLOR_FAINT, "DLNA, SMB or NFS");
+    card_end();
+}
+
+static Color blend(Color from, Color to, float amount) {
+    return RGBA((uint8_t)(from.r + (to.r - from.r) * amount), (uint8_t)(from.g + (to.g - from.g) * amount),
+                (uint8_t)(from.b + (to.b - from.b) * amount), 255);
+}
+
+/* A miniature of the theme's home screen, in the theme's own colours whatever theme is in use. */
+static void draw_theme_preview(const Theme *theme, float x, float y, float w, float h) {
+    gfx_rrect_hgradient(x, y, w, h, 18, blend(theme->background, theme->sky_side, theme->sky_side.a / 400.0f),
+                        blend(theme->background, theme->sky_main, theme->sky_main.a / 300.0f));
+    for (int bar = 0; bar < 3; bar++)
+        gfx_rrect(x + 16, y + 24 + bar * 18, bar == 0 ? 44 : 36, 8, 4, bar == 0 ? theme->text : with_alpha(theme->dim, 0.6f));
+    float cards_x = x + 78, card_gap = 10, card_h = 62;
+    float card_width = (w - (cards_x - x) - 16 - 2 * card_gap) / 3;
+    for (int card = 0; card < 3; card++) {
+        float card_x = cards_x + card * (card_width + card_gap), card_y = y + 20;
+        if (card == 0) {
+            gfx_rrect(card_x, card_y, card_width, card_h, 10, theme->focus);
+            gfx_rrect(card_x + 8, card_y + 8, 16, 16, 5, theme->accent_tile);
+            gfx_rrect(card_x + 8, card_y + 40, card_width * 0.6f, 7, 3.5f, theme->on_focus);
+        } else {
+            gfx_frost_rrect(card_x, card_y, card_width, card_h, 10, theme->card_top, theme->card_bottom);
+            gfx_rrect_stroke(card_x, card_y, card_width, card_h, 10, 1, theme->card_edge);
+            gfx_rrect(card_x + 8, card_y + 40, card_width * 0.55f, 7, 3.5f, with_alpha(theme->text, 0.8f));
+        }
+    }
+    float button_y = y + h - 40;
+    gfx_rrect(cards_x, button_y, 64, 24, 12, theme->accent);
+    gfx_rrect(cards_x + 18, button_y + 9, 28, 6, 3, theme->on_accent);
+    gfx_rrect(cards_x + 80, button_y + 9, w - (cards_x - x) - 96, 6, 3, with_alpha(theme->text, 0.25f));
+    gfx_rrect(cards_x + 80, button_y + 9, (w - (cards_x - x) - 96) * 0.45f, 6, 3, theme->accent);
+}
+
+static void draw_theme_card(int index, float x, float y, float w, float zoom, bool focused) {
+    const Theme *theme = theme_at(index);
+    const float h = CARD_H, radius = 30, pad = 16, preview_h = 140;
+    bool in_use = index == theme_index();
+    card_begin(x, y, w, h, radius, zoom, focused);
+    draw_theme_preview(theme, x + pad, y + pad, w - 2 * pad, preview_h);
+    if (in_use) {
+        float badge_x = x + w - pad - 50, badge_y = y + pad + 12;
+        gfx_rrect(badge_x, badge_y, 38, 38, 19, COLOR_ACCENT);
+        icon_draw(ICON_CHECK, badge_x + 19, badge_y + 19, 22, COLOR_ON_ACCENT);
+    }
+    float text_y = y + pad + preview_h + 14, text_w = w - 2 * pad - 12;
+    const char *status = in_use ? "In use" : "";
+    float status_w = in_use ? text_width(FONT_SEMIBOLD, 22, status) + 12 : 0;
+    text_draw_fit(FONT_DISPLAY_SEMI, 28, x + pad + 6, text_y, text_w - status_w, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, theme->name);
+    if (in_use) text_draw(FONT_SEMIBOLD, 22, x + w - pad - 6 - status_w + 12, text_y + 5, focused ? COLOR_ON_FOCUS_DIM : COLOR_DIM, status);
+    text_draw_fit(FONT_SEMIBOLD, 20, x + pad + 6, text_y + 40, text_w, 0, focused ? COLOR_ON_FOCUS_DIM : COLOR_FAINT, theme->description);
     card_end();
 }
 
@@ -1776,14 +1848,14 @@ static void draw_folder_glyph(float left, float top, float size, Color back, Col
    to stay visible. */
 static void draw_folder_art(float x, float y, float w, float h, float radius, bool focused) {
     if (focused) {
-        gfx_frost_rrect(x, y, w, h, radius, HEX(0xE4E9F6FF), HEX(0xD8DFF0FF));
+        gfx_frost_rrect(x, y, w, h, radius, g_theme->folder_tile_top, g_theme->folder_tile_bottom);
     } else {
         gfx_frost_rrect(x, y, w, h, radius, HEX(0xFFFFFF16), HEX(0xFFFFFF08));
         gfx_rrect_stroke(x, y, w, h, radius, 1.5f, HEX(0xFFFFFF1C));
     }
     float size = MIN(w * 0.30f, h * 0.48f);
     float left = x + (w - size) / 2, top = y + (h - size * 0.78f) / 2;
-    if (focused) draw_folder_glyph(left, top, size, HEX(0x3A4878FF), HEX(0x56669CFF), HEX(0xF4F6FCFF));
+    if (focused) draw_folder_glyph(left, top, size, g_theme->folder_back, g_theme->folder_front, COLOR_FOCUS);
     else draw_folder_glyph(left, top, size, HEX(0xFFFFFF80), HEX(0xFFFFFFE6), HEX(0xFFFFFFFF));
 }
 
@@ -1813,7 +1885,7 @@ static void draw_recent_item(const Entry *entry, float x, float y, float w, floa
 
 static void draw_home(void) {
     draw_rail();
-    static const char *const TITLES[RAIL_COUNT] = {"All sources", "Drives", "Network", "Recent"};
+    static const char *const TITLES[RAIL_COUNT] = {"All sources", "Drives", "Network", "Recent", "Settings"};
     text_draw(FONT_DISPLAY, 44, MAIN_X, 62, COLOR_TEXT, TITLES[g.rail]);
     text_draw_fit(FONT_SEMIBOLD, 34, UI_W - MAIN_R - 200, 66, 200, 2, COLOR_DIM, g.clock);
     if (g.discovery_running) {
@@ -1834,7 +1906,8 @@ static void draw_home(void) {
             float x = MAIN_X + (i % CARD_COLUMNS) * (card_w() + CARD_GAP);
             float y = MAIN_TOP + (i / CARD_COLUMNS) * (CARD_H + CARD_GAP) - scroll;
             if (y > UI_H || y + CARD_H < 0) continue;
-            if (cards[i] == ADD_CARD) draw_add_card(x, y, card_w(), g.card_zoom[i].value, focused);
+            if (IS_THEME_CARD(cards[i])) draw_theme_card(THEME_OF_CARD(cards[i]), x, y, card_w(), g.card_zoom[i].value, focused);
+            else if (cards[i] == ADD_CARD) draw_add_card(x, y, card_w(), g.card_zoom[i].value, focused);
             else draw_source_card(&g.sources.items[cards[i]], x, y, card_w(), g.card_zoom[i].value, focused);
         }
     if (recent_count) {
@@ -1857,7 +1930,9 @@ static void draw_home(void) {
     }
     gfx_clip(0, 0, 0, 0);
     bool editable = false;
-    for (int i = 0; i < card_count; i++) editable |= cards[i] != ADD_CARD && g.sources.items[cards[i]].source_index >= 0;
+    for (int i = 0; i < card_count; i++) editable |= cards[i] >= 0 && g.sources.items[cards[i]].source_index >= 0;
+    if (g.rail == RAIL_SETTINGS)
+        text_draw(FONT_SEMIBOLD, 23, MAIN_X, UI_H - 70, COLOR_FAINT, "Theme: the colours of Outplay everywhere. OK to use one.");
     if (g.rail == RAIL_NETWORK && editable) {
         gfx_rrect(MAIN_X, UI_H - 66, 22, 22, 11, HEX(0xE5484DFF));
         text_draw(FONT_SEMIBOLD, 23, MAIN_X + 36, UI_H - 70, COLOR_FAINT, "Red button: edit or remove a source you added");
@@ -1898,7 +1973,7 @@ static void draw_folder_header(const Place *place) {
     icon_draw(VIEW_ICONS[g.view], view_x + 38, 92, 26, ink);
     text_draw(FONT_BOLD, 24, view_x + 64, 77, ink, VIEW_NAMES[g.view]);
     /* the Green button's dot: it switches views from anywhere in a folder */
-    gfx_rrect(view_x + view_w - 34, 86, 12, 12, 6, HEX(0x3EE58AFF));
+    gfx_rrect(view_x + view_w - 34, 86, 12, 12, 6, COLOR_ONLINE);
 }
 
 static void draw_list_row(const Entry *entry, float x, float y, float zoom, bool focused) {

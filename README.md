@@ -70,10 +70,13 @@ software. RSS is 30–40 MB.
 
 Outplay looks like webOS's Home Hub, so it feels built into the TV.
 
-- **Home:** a rail (All sources, Drives, Network, Recent) and source cards with live status: a
+- **Home:** a rail (All sources, Drives, Network, Recent, Settings) and source cards with live status: a
   connected USB drive with its name (vendor and model from `/sys/block`) and free space, an
   unplugged drive with when it was last seen (`drives.json`, kept for a day), an online or offline media server,
   TV storage. "Pick up where you left off" sits below.
+- **Themes:** Settings offers six: Sky (the default deep blue), Graphite, Slate, Dusk, Aurora and
+  Ember, each previewed in its own colours and kept in `prefs.json`. Text on accent buttons is
+  white or near-black, whichever keeps it readable on that accent (`src/ui/theme.c`).
 - **Folders:** three views, switched with the View button at the top (Up from the first row) or the
   Green button, and kept in `<data dir>/prefs.json`: Grid (4 columns), Compact (6) and List (one
   row per item). Each item shows a frame, the file name in mono, and its length or size.
