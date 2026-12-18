@@ -1761,24 +1761,33 @@ static void file_detail(const Entry *entry, char *out, size_t size) {
 }
 
 /* A file's picture: its own artwork when the source has one, otherwise a generated frame. */
-/* A folder in the warm amber people know folders by, on a neutral tile: it tells folders from
-   videos by colour as well as shape, and stands out against the blue UI without shouting. The
-   sheet inside and the lip keep it readable at list size. */
-static void draw_folder_art(float x, float y, float w, float h, float radius) {
-    gfx_frost_rrect(x, y, w, h, radius, HEX(0x2A3150FF), HEX(0x1E2440FF));
-    float size = MIN(w * 0.30f, h * 0.48f);
-    float left = x + (w - size) / 2, top = y + (h - size * 0.78f) / 2;
+static void draw_folder_glyph(float left, float top, float size, Color back, Color front, Color sheet) {
     float corner = size * 0.09f;
-    gfx_rrect(left, top, size * 0.42f, size * 0.2f, corner, HEX(0xD99A2BFF));                               /* tab */
-    gfx_rrect(left, top + size * 0.08f, size, size * 0.7f, corner, HEX(0xD99A2BFF));                        /* back */
-    gfx_rrect(left + size * 0.08f, top + size * 0.15f, size * 0.84f, size * 0.4f, corner * 0.7f, HEX(0xFBF7EEFF)); /* sheet */
-    gfx_frost_rrect(left, top + size * 0.26f, size, size * 0.52f, corner, HEX(0xFFCB5CFF), HEX(0xF2AE38FF));   /* front */
-    gfx_rrect(left + size * 0.06f, top + size * 0.29f, size * 0.88f, size * 0.03f, size * 0.015f, HEX(0xFFFFFF50)); /* lip */
+    gfx_rrect(left, top, size * 0.42f, size * 0.2f, corner, back);
+    gfx_rrect(left, top + size * 0.08f, size, size * 0.7f, corner, back);
+    gfx_rrect(left + size * 0.08f, top + size * 0.15f, size * 0.84f, size * 0.4f, corner * 0.7f, sheet);
+    gfx_rrect(left, top + size * 0.26f, size, size * 0.52f, corner, front);
 }
 
-static void draw_frame(const Entry *entry, float x, float y, float w, float h, float radius) {
+/* A white folder on frosted glass, so folders read as part of the card rather than a coloured
+   block. On a focused card, which turns white, the folder and its tile switch to navy and pale grey
+   to stay visible. */
+static void draw_folder_art(float x, float y, float w, float h, float radius, bool focused) {
+    if (focused) {
+        gfx_frost_rrect(x, y, w, h, radius, HEX(0xE4E9F6FF), HEX(0xD8DFF0FF));
+    } else {
+        gfx_frost_rrect(x, y, w, h, radius, HEX(0xFFFFFF16), HEX(0xFFFFFF08));
+        gfx_rrect_stroke(x, y, w, h, radius, 1.5f, HEX(0xFFFFFF1C));
+    }
+    float size = MIN(w * 0.30f, h * 0.48f);
+    float left = x + (w - size) / 2, top = y + (h - size * 0.78f) / 2;
+    if (focused) draw_folder_glyph(left, top, size, HEX(0x3A4878FF), HEX(0x56669CFF), HEX(0xF4F6FCFF));
+    else draw_folder_glyph(left, top, size, HEX(0xFFFFFF80), HEX(0xFFFFFFE6), HEX(0xFFFFFFFF));
+}
+
+static void draw_frame(const Entry *entry, float x, float y, float w, float h, float radius, bool focused) {
     if (entry->kind == ENTRY_FOLDER && !entry->art) {
-        draw_folder_art(x, y, w, h, radius);
+        draw_folder_art(x, y, w, h, radius, focused);
     } else {
         poster_draw(entry->art, entry->name, entry_icon(entry), x, y, w, h, radius);
     }
@@ -1791,7 +1800,7 @@ static void draw_frame(const Entry *entry, float x, float y, float w, float h, f
 static void draw_recent_item(const Entry *entry, float x, float y, float w, float zoom, bool focused) {
     const float h = RECENT_H, radius = 26, frame_w = 200, frame_h = 112;
     card_begin(x, y, w, h, radius, zoom, focused);
-    draw_frame(entry, x + 16, y + 16, frame_w, frame_h, 16);
+    draw_frame(entry, x + 16, y + 16, frame_w, frame_h, 16, focused);
     float text_x = x + 16 + frame_w + 20, text_w = w - (text_x - x) - 20;
     text_draw_fit(FONT_MONO, 23, text_x, y + 38, text_w, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, entry->name);
     char detail[96];
@@ -1893,7 +1902,7 @@ static void draw_folder_header(const Place *place) {
 static void draw_list_row(const Entry *entry, float x, float y, float zoom, bool focused) {
     const float w = item_w(), h = item_h(), radius = 22, frame_w = LIST_FRAME_W, frame_h = item_frame_h();
     card_begin(x, y, w, h, radius, zoom, focused);
-    draw_frame(entry, x + 12, y + 12, frame_w, frame_h, 14);
+    draw_frame(entry, x + 12, y + 12, frame_w, frame_h, 14, focused);
     float text_x = x + 12 + frame_w + 26, text_w = w - (text_x - x) - 40;
     FontFace face = is_file(entry) ? FONT_MONO : FONT_BOLD;
     text_draw_fit(face, 26, text_x, y + h / 2 - 34, text_w, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, entry->name);
@@ -1911,7 +1920,7 @@ static void draw_folder_item(const Entry *entry, float x, float y, float zoom, b
     const float w = item_w(), h = item_h(), radius = g.view == VIEW_COMPACT ? 22 : 28;
     const float pad = item_pad(), name_size = g.view == VIEW_COMPACT ? 20 : 23, detail_size = g.view == VIEW_COMPACT ? 18 : 21;
     card_begin(x, y, w, h, radius, zoom, focused);
-    draw_frame(entry, x + pad, y + pad, w - 2 * pad, item_frame_h(), g.view == VIEW_COMPACT ? 14 : 18);
+    draw_frame(entry, x + pad, y + pad, w - 2 * pad, item_frame_h(), g.view == VIEW_COMPACT ? 14 : 18, focused);
     float text_y = y + pad + item_frame_h() + (g.view == VIEW_COMPACT ? 10 : 12);
     FontFace face = is_file(entry) ? FONT_MONO : FONT_BOLD;
     text_draw_fit(face, name_size, x + pad + 6, text_y, w - 2 * pad - 12, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, entry->name);
