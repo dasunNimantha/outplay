@@ -81,6 +81,22 @@ jobs:
           with open('dist/%s.manifest.json' % app['id'], 'w') as f:
               json.dump(manifest, f)
           print(json.dumps(manifest, indent=2))
+          # A one-app repository for the Homebrew Channel's "extra repositories" setting, so Outplay
+          # installs and updates there before (or without) the central listing. Its package link
+          # is absolute: the file is read from releases/latest/download/.
+          tag = os.environ.get('GITHUB_REF_NAME', 'v' + app['version'])
+          listed = dict(manifest, ipkUrl='https://github.com/dasunNimantha/outplay/releases/download/%s/%s' % (tag, ipk),
+                        ipkSize=os.path.getsize('dist/' + ipk))
+          repository = {
+              'paging': {'page': 1, 'count': 1, 'maxPage': 1, 'itemsTotal': 1},
+              'packages': [{
+                  'id': app['id'], 'title': app['title'], 'iconUri': manifest['iconUri'],
+                  'shortDescription': 'Native media player for USB drives, SMB and NFS shares and DLNA servers',
+                  'manifest': listed,
+              }],
+          }
+          with open('dist/apps.json', 'w') as f:
+              json.dump(repository, f, indent=2)
           EOF
 
       - uses: actions/upload-artifact@v4
@@ -93,5 +109,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.ipk dist/*.manifest.json dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/*.ipk dist/*.manifest.json dist/apps.json dist/SHA256SUMS \
             --title "Outplay $GITHUB_REF_NAME" --notes-file docs/release-notes.md
