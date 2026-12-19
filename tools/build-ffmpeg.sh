@@ -42,7 +42,8 @@ PY
 # covers these CPUs anyway.
 # Everything Outplay reads and decodes in software: all demuxers, parsers and decoders (audio it plays
 # itself, subtitles, pictures, and video for thumbnails), the bitstream filters, and files and plain
-# HTTP (DLNA). Nothing that encodes or writes, no filters, devices or hardware acceleration.
+# HTTP (DLNA). One encoder, AC3: surround the TV cannot decode (DTS, TrueHD) is re-encoded to it.
+# Nothing that writes files, no filters, devices or hardware acceleration.
 ./configure \
     --prefix="$WORK/install" \
     --enable-cross-compile --target-os=linux --arch=arm --cpu=armv7-a --enable-neon --enable-vfp \
@@ -51,7 +52,7 @@ PY
     --enable-shared --disable-static --build-suffix=_outplay \
     --disable-programs --disable-doc --disable-debug \
     --disable-avdevice --disable-avfilter --disable-postproc \
-    --disable-encoders --disable-muxers --disable-devices --disable-filters --disable-hwaccels --disable-outdevs --disable-indevs \
+    --disable-encoders --enable-encoder=ac3 --disable-muxers --disable-devices --disable-filters --disable-hwaccels --disable-outdevs --disable-indevs \
     --disable-protocols --enable-protocol=file,pipe,http,tcp \
     --disable-autodetect --enable-zlib \
     --disable-decoder="$DROP_VIDEO" \

@@ -31,6 +31,7 @@ typedef struct {
     int video_bit_depth;
     char audio_format[48]; /* "DTS 5.1" */
     bool audio_in_software;
+    bool audio_reencoded; /* decoded here and sent to the TV as Dolby Digital 5.1 */
     int64_t buffered_pts_ns; /* the last video timestamp handed to the TV: how far ahead is loaded */
     PlayerTrack audio_tracks[PLAYER_MAX_TRACKS];
     int audio_track_count;

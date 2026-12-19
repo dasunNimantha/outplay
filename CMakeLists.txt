@@ -72,6 +72,17 @@ else()
     add_custom_command(TARGET outplay-preview POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:outplay-preview>/assets)
   endif()
+  # The real player against a stand-in pipeline (tests/fake_pipeline.c), to check what it feeds the TV:
+  #   FAKE_PIPELINE_AUDIO=out.ac3 FAKE_PIPELINE_PAYLOAD=load.json build-host/player_harness file.mkv
+  pkg_check_modules(HARNESS IMPORTED_TARGET sdl2 libavformat libavcodec libavutil libswresample)
+  if(HARNESS_FOUND)
+    add_executable(player_harness tests/player_harness.c tests/fake_pipeline.c
+      src/player/player.c src/player/media_info.c src/player/subtitles.c src/player/spectrum.c
+      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c third_party/cJSON.c)
+    target_include_directories(player_harness PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
+    target_link_libraries(player_harness PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
+      ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
+  endif()
   enable_testing()
   add_executable(player_tests tests/player_tests.c src/player/media_info.c src/player/subtitles.c src/player/spectrum.c src/core/util.c)
   target_include_directories(player_tests PRIVATE ${FFMPEG_INCLUDE})

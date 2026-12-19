@@ -1082,7 +1082,8 @@ static void draw_stats(void) {
     snprintf(lines[0], sizeof lines[0], "File opened  %lld ms", (long long)s->opened_ms);
     snprintf(lines[1], sizeof lines[1], "TV decoder ready  %lld ms", (long long)s->loaded_ms);
     snprintf(lines[2], sizeof lines[2], "First picture  %lld ms", (long long)s->first_frame_ms);
-    snprintf(lines[3], sizeof lines[3], "Audio  %s", s->audio_in_software ? "decoded by Outplay" : "TV decoder");
+    snprintf(lines[3], sizeof lines[3], "Audio  %s",
+             s->audio_reencoded ? "decoded by Outplay, sent as Dolby Digital 5.1" : s->audio_in_software ? "decoded by Outplay" : "TV decoder");
     snprintf(lines[4], sizeof lines[4], "%s", s->video_desc);
     const float x = 96, y = 240, w = 620, h = 300;
     gfx_frost_rrect(x, y, w, h, 28, HEX(0x262C3CE6), HEX(0x141824EE));
@@ -1175,7 +1176,7 @@ static void menu_row_text(const MenuRow *row, const char **title, char *value, s
         *title = "Audio track", *icon = ICON_AUDIO;
         if (s->audio_track_current >= 0)
             snprintf(value, size, "%s · %s", s->audio_tracks[s->audio_track_current].label,
-                     s->audio_in_software ? "decoded by Outplay" : "TV decoder");
+                     s->audio_reencoded ? "as Dolby Digital 5.1" : s->audio_in_software ? "decoded by Outplay" : "TV decoder");
         break;
     case MENU_SUBTITLE_SIZE:
         *title = "Subtitle size", *icon = ICON_TEXT_SIZE;

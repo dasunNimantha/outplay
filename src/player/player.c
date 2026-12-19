@@ -4,6 +4,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>
 #include <libavformat/avformat.h>
+#include <libavutil/audio_fifo.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 #include <pthread.h>
@@ -36,12 +37,25 @@
 
 static const AVRational NS_TIME_BASE = {1, (int)NS_PER_SEC};
 
+/* Surround the TV can't decode (DTS, TrueHD) is sent on as Dolby Digital 5.1 at this rate, the
+   highest AC3 allows: the TV plays AC3 itself and passes it on to a soundbar or receiver. */
+#define REENCODE_BIT_RATE 640000
+
 typedef struct {
     AVCodecContext *decoder;
     SwrContext *resampler;
     int out_rate, out_channels;
     uint8_t *pcm;
     int pcm_capacity; /* bytes */
+    /* re-encoding to AC3: decoded frames gather in the fifo until there is a whole AC3 frame */
+    AVCodecContext *encoder;
+    AVAudioFifo *fifo;
+    AVFrame *encoder_frame;
+    AVPacket *encoded;
+    uint8_t **planes;
+    int planes_capacity; /* samples per plane */
+    int64_t base_pts_ns;     /* of the first sample sent since opening or seeking; NO_PTS until then */
+    int64_t encoded_samples; /* sent to the encoder since then: the next frame's pts, in samples */
 } SoftwareAudio;
 
 struct Player {
@@ -165,7 +179,11 @@ static const char *channel_desc(int channels) {
     switch (channels) {
     case 1: return "mono";
     case 2: return "stereo";
+    case 3: return "3.0";
+    case 4: return "4.0";
+    case 5: return "5.0";
     case 6: return "5.1";
+    case 7: return "6.1";
     case 8: return "7.1";
     default: return "";
     }
@@ -391,7 +409,50 @@ static bool open_annexb_filter(Player *p) {
     return av_bsf_init(p->annexb) >= 0;
 }
 
-static bool open_software_audio(Player *p) {
+static AVCodecContext *new_ac3_encoder(int sample_rate) {
+    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_AC3);
+    if (!codec) return NULL;
+    AVCodecContext *encoder = avcodec_alloc_context3(codec);
+    encoder->sample_rate = sample_rate;
+    encoder->channel_layout = AV_CH_LAYOUT_5POINT1;
+    encoder->channels = 6;
+    encoder->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    encoder->bit_rate = REENCODE_BIT_RATE;
+    encoder->time_base = (AVRational){1, sample_rate};
+    if (avcodec_open2(encoder, codec, NULL) < 0) avcodec_free_context(&encoder);
+    return encoder;
+}
+
+static bool open_ac3_encoder(SoftwareAudio *sa) {
+    AVCodecContext *encoder = new_ac3_encoder(sa->out_rate);
+    if (!encoder) return false;
+    sa->encoder = encoder;
+    sa->out_channels = 6;
+    sa->fifo = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLTP, 6, encoder->frame_size * 4);
+    sa->encoder_frame = av_frame_alloc();
+    sa->encoder_frame->nb_samples = encoder->frame_size;
+    sa->encoder_frame->format = AV_SAMPLE_FMT_FLTP;
+    sa->encoder_frame->channel_layout = AV_CH_LAYOUT_5POINT1;
+    sa->encoder_frame->channels = 6;
+    sa->encoder_frame->sample_rate = sa->out_rate;
+    av_frame_get_buffer(sa->encoder_frame, 0);
+    sa->encoded = av_packet_alloc();
+    sa->base_pts_ns = NO_PTS;
+    return true;
+}
+
+/* After a seek: the encoder holds back the last samples it was given, which belong before the seek,
+   so it starts over, and so does the timeline of the frames sent to it. */
+static void restart_ac3_encoder(SoftwareAudio *sa) {
+    AVCodecContext *encoder = new_ac3_encoder(sa->out_rate);
+    if (encoder) avcodec_free_context(&sa->encoder), sa->encoder = encoder;
+    av_audio_fifo_reset(sa->fifo);
+    sa->base_pts_ns = NO_PTS;
+}
+
+/* surround: keep more than two channels, re-encoded to AC3 for the TV's decoder; otherwise (and for
+   music, which plays through SDL) the sound becomes stereo PCM. */
+static bool open_software_audio(Player *p, bool surround) {
     SoftwareAudio *sa = &p->soft_audio;
     const AVCodec *codec = avcodec_find_decoder(p->audio->codecpar->codec_id);
     if (!codec) return false;
@@ -402,6 +463,8 @@ static bool open_software_audio(Player *p) {
     int in_rate = sa->decoder->sample_rate;
     sa->out_rate = in_rate == 44100 || in_rate == 48000 ? in_rate : 48000;
     sa->out_channels = 2;
+    if (surround && sa->decoder->channels > 2 && !open_ac3_encoder(sa))
+        LOGI(TAG, "no AC3 encoder: %d-channel sound goes out as stereo", sa->decoder->channels);
     return true;
 }
 
@@ -410,7 +473,9 @@ static bool open_software_audio(Player *p) {
 static bool ensure_resampler(SoftwareAudio *sa, const AVFrame *frame) {
     if (sa->resampler) return true;
     int64_t in_layout = frame->channel_layout ? (int64_t)frame->channel_layout : av_get_default_channel_layout(frame->channels);
-    sa->resampler = swr_alloc_set_opts(NULL, AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_S16, sa->out_rate, in_layout,
+    int64_t out_layout = sa->encoder ? (int64_t)AV_CH_LAYOUT_5POINT1 : (int64_t)AV_CH_LAYOUT_STEREO;
+    enum AVSampleFormat out_format = sa->encoder ? AV_SAMPLE_FMT_FLTP : AV_SAMPLE_FMT_S16;
+    sa->resampler = swr_alloc_set_opts(NULL, out_layout, out_format, sa->out_rate, in_layout,
                                        (enum AVSampleFormat)frame->format, frame->sample_rate, 0, NULL);
     if (!sa->resampler || swr_init(sa->resampler) < 0) {
         swr_free(&sa->resampler);
@@ -423,6 +488,12 @@ static void close_software_audio(SoftwareAudio *sa) {
     avcodec_free_context(&sa->decoder);
     swr_free(&sa->resampler);
     free(sa->pcm);
+    avcodec_free_context(&sa->encoder);
+    if (sa->fifo) av_audio_fifo_free(sa->fifo);
+    av_frame_free(&sa->encoder_frame);
+    av_packet_free(&sa->encoded);
+    if (sa->planes) av_freep(&sa->planes[0]);
+    av_freep(&sa->planes);
     memset(sa, 0, sizeof *sa);
 }
 
@@ -552,10 +623,12 @@ static void describe_streams(Player *p) {
     if (p->audio) {
         const AVCodecParameters *a = p->audio->codecpar;
         snprintf(s->audio_desc, sizeof s->audio_desc, "%s %s · %s", format_name(a->codec_id), channel_desc(a->channels),
-                 p->audio_in_software ? "decoded by Outplay" : "TV decoder");
+                 p->soft_audio.encoder ? "decoded by Outplay, sent as Dolby Digital 5.1"
+                 : p->audio_in_software ? "decoded by Outplay" : "TV decoder");
         const char *channels = channel_desc(a->channels);
         snprintf(s->audio_format, sizeof s->audio_format, "%s%s%s", format_name(a->codec_id), *channels ? " " : "", channels);
         s->audio_in_software = p->audio_in_software;
+        s->audio_reencoded = p->soft_audio.encoder != NULL;
     } else {
         snprintf(s->audio_desc, sizeof s->audio_desc, "no audio");
     }
@@ -653,6 +726,39 @@ static bool feed_video_packet(Player *p, AVPacket *pkt) {
     return ok;
 }
 
+/* Re-encodes decoded sound to AC3: whole AC3 frames go to the TV, the rest waits in the fifo. */
+static bool feed_reencoded_audio(Player *p, const AVFrame *frame, int64_t pts) {
+    SoftwareAudio *sa = &p->soft_audio;
+    int max_samples = swr_get_out_samples(sa->resampler, frame->nb_samples);
+    if (max_samples > sa->planes_capacity) {
+        if (sa->planes) av_freep(&sa->planes[0]);
+        av_freep(&sa->planes);
+        if (av_samples_alloc_array_and_samples(&sa->planes, NULL, 6, max_samples, AV_SAMPLE_FMT_FLTP, 0) < 0) return true;
+        sa->planes_capacity = max_samples;
+    }
+    int samples = swr_convert(sa->resampler, sa->planes, max_samples, (const uint8_t **)frame->extended_data, frame->nb_samples);
+    if (samples <= 0) return true;
+    if (sa->base_pts_ns == NO_PTS) sa->base_pts_ns = pts, sa->encoded_samples = 0;
+    av_audio_fifo_write(sa->fifo, (void **)sa->planes, samples);
+    int frame_size = sa->encoder->frame_size;
+    bool ok = true;
+    while (ok && av_audio_fifo_size(sa->fifo) >= frame_size) {
+        av_frame_make_writable(sa->encoder_frame);
+        av_audio_fifo_read(sa->fifo, (void **)sa->encoder_frame->data, frame_size);
+        sa->encoder_frame->pts = sa->encoded_samples;
+        sa->encoded_samples += frame_size;
+        if (avcodec_send_frame(sa->encoder, sa->encoder_frame) < 0) continue;
+        while (ok && avcodec_receive_packet(sa->encoder, sa->encoded) == 0) {
+            /* the encoder's packets start initial_padding samples early: that's its delay, not sound */
+            int64_t samples_in = sa->encoded->pts + sa->encoder->initial_padding;
+            int64_t packet_pts = sa->base_pts_ns + av_rescale(samples_in, NS_PER_SEC, sa->out_rate);
+            ok = feed(p, sa->encoded->data, (size_t)sa->encoded->size, packet_pts, PIPELINE_ES_AUDIO);
+            av_packet_unref(sa->encoded);
+        }
+    }
+    return ok;
+}
+
 static bool feed_software_audio(Player *p, AVPacket *pkt) {
     SoftwareAudio *sa = &p->soft_audio;
     if (avcodec_send_packet(sa->decoder, pkt) < 0) return true;
@@ -660,7 +766,9 @@ static bool feed_software_audio(Player *p, AVPacket *pkt) {
     bool ok = true;
     while (ok && avcodec_receive_frame(sa->decoder, frame) == 0) {
         int64_t pts = to_ns(frame->best_effort_timestamp, p->audio->time_base);
-        if (pts != NO_PTS && pts >= p->audio_floor_pts_ns && ensure_resampler(sa, frame)) {
+        if (pts != NO_PTS && pts >= p->audio_floor_pts_ns && ensure_resampler(sa, frame) && sa->encoder) {
+            ok = feed_reencoded_audio(p, frame, pts);
+        } else if (pts != NO_PTS && pts >= p->audio_floor_pts_ns && ensure_resampler(sa, frame)) {
             int max_samples = swr_get_out_samples(sa->resampler, frame->nb_samples);
             int needed = max_samples * sa->out_channels * 2;
             if (needed > sa->pcm_capacity) {
@@ -760,7 +868,12 @@ static bool load_pipeline(Player *p, int64_t first_pts_ns) {
     if (p->audio) {
         const AVCodecParameters *a = p->audio->codecpar;
         params.audio_codec_id = a->codec_id;
-        if (p->audio_in_software) {
+        if (p->audio_in_software && p->soft_audio.encoder) {
+            params.audio_codec_id = AV_CODEC_ID_AC3;
+            params.audio_codec = hw_audio_codec_name(AV_CODEC_ID_AC3);
+            params.audio_channels = p->soft_audio.out_channels;
+            params.audio_sample_rate = p->soft_audio.out_rate;
+        } else if (p->audio_in_software) {
             params.audio_codec = "PCM";
             params.audio_channels = p->soft_audio.out_channels;
             params.audio_sample_rate = p->soft_audio.out_rate;
@@ -787,8 +900,9 @@ static bool load_pipeline(Player *p, int64_t first_pts_ns) {
     pthread_mutex_lock(&p->pipeline_lock);
     if (!p->paused) pipeline_play(p->pipeline);
     pthread_mutex_unlock(&p->pipeline_lock);
-    if (p->audio_in_software) {
-        /* The pipeline waits for audio before it starts its clock (ss4s feeds the same silent frame). */
+    if (p->audio_in_software && !p->soft_audio.encoder) {
+        /* The pipeline waits for audio before it starts its clock (ss4s feeds the same silent frame).
+           Not when re-encoding: this is PCM, and real AC3 frames follow at once. */
         static const int16_t SILENCE[2] = {0, 0};
         feed(p, SILENCE, sizeof SILENCE, first_pts_ns, PIPELINE_ES_AUDIO);
     }
@@ -815,6 +929,7 @@ static void do_seek(Player *p) {
     if (p->annexb) av_bsf_flush(p->annexb);
     if (p->soft_audio.decoder) avcodec_flush_buffers(p->soft_audio.decoder);
     if (p->soft_audio.resampler) swr_init(p->soft_audio.resampler);
+    if (p->soft_audio.encoder) restart_ac3_encoder(&p->soft_audio);
     if (p->subtitle_decoder) avcodec_flush_buffers(p->subtitle_decoder);
     subtitle_queue_reset(&p->subtitles);
 
@@ -1006,7 +1121,7 @@ static void music_queue_packet(Player *p, SDL_AudioDeviceID device, AVPacket *pk
 
 static void *play_music(Player *p) {
     p->audio_in_software = true;
-    if (!open_software_audio(p)) return fail(p, "%s audio can't be decoded", avcodec_get_name(p->audio->codecpar->codec_id)), NULL;
+    if (!open_software_audio(p, false)) return fail(p, "%s audio can't be decoded", avcodec_get_name(p->audio->codecpar->codec_id)), NULL;
     if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return fail(p, "No sound output (%s)", SDL_GetError()), NULL;
     SDL_AudioSpec want = {.freq = p->soft_audio.out_rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 2048}, have;
     SDL_AudioDeviceID device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
@@ -1109,7 +1224,7 @@ static void *player_main(void *arg) {
         const char *audio_mode = getenv("OUTPLAY_AUDIO");
         bool force_software = audio_mode && strcmp(audio_mode, "software") == 0;
         p->audio_in_software = force_software || !hw_audio_codec_name(a->codec_id);
-        if (p->audio_in_software && !open_software_audio(p)) {
+        if (p->audio_in_software && !open_software_audio(p, true)) {
             LOGI(TAG, "no decoder for %s audio: playing without sound", avcodec_get_name(a->codec_id));
             p->audio->discard = AVDISCARD_ALL;
             p->audio = NULL;
