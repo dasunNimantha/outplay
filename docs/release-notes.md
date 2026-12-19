@@ -2,10 +2,9 @@ Outplay is a media player for LG webOS TVs (webOS 5 and later): films and series
 video decoding, music, photos and PDFs, from USB drives, the TV's storage, DLNA servers (Plex,
 Jellyfin, MiniDLNA), SMB shares and NFS exports.
 
-**New in 0.7.3:** subtitles appear with their picture: they used to show about 0.2 s early,
-because the TV puts a frame on screen a little after reporting it ready. Films on SMB shares no
-longer freeze when the TV runs short of memory (smaller reads, and a lost reply now fails within
-seconds instead of minutes).
+**New in 0.7.4:** releases carry a Homebrew Channel manifest, so Outplay can be listed and
+updated from the Homebrew Channel on the TV. Also in 0.7.3: subtitles appear with their picture,
+and films on SMB shares no longer freeze when the TV runs short of memory.
 
 **Install** `com.dasun.outplay_<version>_arm.ipk` (below):
 

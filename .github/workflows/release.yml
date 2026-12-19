@@ -60,6 +60,29 @@ jobs:
           tools/package.sh
           cd dist && sha256sum *.ipk > SHA256SUMS && cat SHA256SUMS
 
+      # The Homebrew Channel's listing reads this from releases/latest/download/, so every release
+      # carries one: the package next to it, by file name, with its checksum.
+      - name: Homebrew Channel manifest
+        run: |
+          python3 - <<'EOF'
+          import glob, hashlib, json, os
+          with open('webos/appinfo.json') as f:
+              app = json.load(f)
+          ipk = os.path.basename(glob.glob('dist/*.ipk')[0])
+          with open('dist/' + ipk, 'rb') as f:
+              digest = hashlib.sha256(f.read()).hexdigest()
+          manifest = {
+              'id': app['id'], 'version': app['version'], 'type': 'native', 'title': app['title'],
+              'appDescription': 'Media player for USB drives, SMB and NFS shares and DLNA servers',
+              'iconUri': 'https://raw.githubusercontent.com/dasunNimantha/outplay/main/webos/repo/icon160.png',
+              'sourceUrl': 'https://github.com/dasunNimantha/outplay',
+              'rootRequired': False, 'ipkUrl': ipk, 'ipkHash': {'sha256': digest},
+          }
+          with open('dist/%s.manifest.json' % app['id'], 'w') as f:
+              json.dump(manifest, f)
+          print(json.dumps(manifest, indent=2))
+          EOF
+
       - uses: actions/upload-artifact@v4
         with:
           name: outplay-ipk
@@ -70,5 +93,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.ipk dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/*.ipk dist/*.manifest.json dist/SHA256SUMS \
             --title "Outplay $GITHUB_REF_NAME" --notes-file docs/release-notes.md
