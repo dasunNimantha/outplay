@@ -15,3 +15,5 @@ bool tv_next_picture_mode(int direction);
 bool tv_can_power_off(void);
 /* Puts the TV in standby. */
 void tv_power_off(void);
+/* While on, webOS's screen saver is refused: for music, where no video keeps the screen awake. */
+void tv_keep_screen_on(bool on);

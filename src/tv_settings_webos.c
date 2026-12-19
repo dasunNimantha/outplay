@@ -1,5 +1,6 @@
 #include <luna-service2/lunaservice.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../third_party/cJSON.h"
@@ -120,4 +121,58 @@ bool tv_next_picture_mode(int direction) {
 
 void tv_power_off(void) {
     call("luna://com.webos.service.tvpower/power/powerOff", "{\"reason\":\"remoteKey\"}", NULL, NULL);
+}
+
+/* tvpower asks every registered client before the screen saver starts; answering ack:false keeps it
+   away until it asks again. */
+#define SCREEN_SAVER_CLIENT "com.dasun.outplay"
+
+static LSMessageToken g_screen_saver_token;
+
+static bool on_screen_saver_answer(LSHandle *handle, LSMessage *message, void *context) {
+    (void)handle, (void)context;
+    const char *payload = LSMessageGetPayload(message);
+    cJSON *root = cJSON_Parse(payload ? payload : "");
+    if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "returnValue")))
+        LOGI(TAG, "screen saver not refused: %.160s", payload ? payload : "no reply");
+    cJSON_Delete(root);
+    return true;
+}
+
+static bool on_screen_saver_request(LSHandle *handle, LSMessage *message, void *context) {
+    (void)handle, (void)context;
+    const char *payload = LSMessageGetPayload(message);
+    cJSON *root = cJSON_Parse(payload ? payload : "");
+    const cJSON *timestamp = cJSON_GetObjectItemCaseSensitive(root, "timestamp");
+    if (cJSON_IsString(timestamp) || cJSON_IsNumber(timestamp)) {
+        /* sent back as it came: webOS 10 sends a string ("71476919") */
+        char *echo = cJSON_PrintUnformatted(timestamp);
+        char answer[200];
+        snprintf(answer, sizeof answer, "{\"clientName\":\"%s\",\"ack\":false,\"timestamp\":%s}", SCREEN_SAVER_CLIENT, echo);
+        free(echo);
+        call("luna://com.webos.service.tvpower/power/responseScreenSaverRequest", answer, on_screen_saver_answer, NULL);
+    } else if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "returnValue"))) {
+        LOGI(TAG, "screen saver: %.160s", payload ? payload : "no reply");
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+void tv_keep_screen_on(bool on) {
+    LSHandle *handle = platform_luna();
+    if (!handle || on == (g_screen_saver_token != 0)) return;
+    LSError error;
+    LSErrorInit(&error);
+    if (on) {
+        if (!LSCall(handle, "luna://com.webos.service.tvpower/power/registerScreenSaverRequest",
+                    "{\"subscribe\":true,\"clientName\":\"" SCREEN_SAVER_CLIENT "\"}", on_screen_saver_request, NULL,
+                    &g_screen_saver_token, &error)) {
+            LOGI(TAG, "screen saver: %s", error.message ? error.message : "call failed");
+            LSErrorFree(&error);
+            g_screen_saver_token = 0;
+        }
+    } else {
+        if (!LSCallCancel(handle, g_screen_saver_token, &error)) LSErrorFree(&error);
+        g_screen_saver_token = 0;
+    }
 }

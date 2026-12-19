@@ -109,7 +109,12 @@ void app_text(const char *text) {
 
 int app_tick(void) {
     if (images_pump()) app_mark_dirty();
-    if (player_screen_is_open()) return player_screen_tick();
+    if (player_screen_is_open()) {
+        int wait_ms = player_screen_tick();
+        if (!player_screen_finished()) return wait_ms;
+        close_player();
+        return 0;
+    }
     if (viewer_is_open()) return viewer_tick();
     return browser_tick();
 }

@@ -9,6 +9,8 @@
 #include <libswresample/swresample.h>
 #include <pthread.h>
 #include <SDL2/SDL.h>
+#include <dirent.h>
+#include <strings.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -19,6 +21,7 @@
 #include "../../third_party/cJSON.h"
 #include "../core/util.h"
 #include "../library/media_open.h"
+#include "../library/vfs.h"
 #include "media_info.h"
 #include "pipeline.h"
 #include "spectrum.h"
@@ -40,6 +43,11 @@ static const AVRational NS_TIME_BASE = {1, (int)NS_PER_SEC};
 /* Surround the TV can't decode (DTS, TrueHD) is sent on as Dolby Digital 5.1 at this rate, the
    highest AC3 allows: the TV plays AC3 itself and passes it on to a soundbar or receiver. */
 #define REENCODE_BIT_RATE 640000
+#define REENCODE_RESYNC_NS (100 * 1000000LL)
+
+#define PLAYER_MAX_SIDECARS 8
+/* Subtitle tracks from files next to the video carry this plus their index as stream index. */
+#define SIDECAR_STREAM_BASE 100000
 
 typedef struct {
     AVCodecContext *decoder;
@@ -89,6 +97,13 @@ struct Player {
 
     PlayerStatus status;
     SubtitleQueue subtitles;
+    /* subtitle files next to the video (Film.en.srt): decoded whole when the file opens */
+    struct {
+        char label[112];
+        SubtitleItem *items; /* in order, content time */
+    } sidecars[PLAYER_MAX_SIDECARS];
+    int sidecar_count;
+    int sidecar_current; /* -1: none shown */
 
     /* pipeline state (events arrive on LG's threads) */
     Pipeline *pipeline;
@@ -511,12 +526,18 @@ static void open_subtitle_decoder(Player *p) {
     if (avcodec_open2(p->subtitle_decoder, codec, NULL) < 0) avcodec_free_context(&p->subtitle_decoder);
 }
 
+static void queue_sidecar(Player *p);
+
 static void select_subtitle(Player *p, int track) {
     if (p->subtitle) p->subtitle->discard = AVDISCARD_ALL;
-    p->subtitle = track >= 0 ? p->format->streams[p->status.subtitle_tracks[track].stream_index] : NULL;
+    int stream_index = track >= 0 ? p->status.subtitle_tracks[track].stream_index : -1;
+    bool sidecar = stream_index >= SIDECAR_STREAM_BASE;
+    p->subtitle = stream_index >= 0 && !sidecar ? p->format->streams[stream_index] : NULL;
+    p->sidecar_current = sidecar ? stream_index - SIDECAR_STREAM_BASE : -1;
     if (p->subtitle) p->subtitle->discard = AVDISCARD_DEFAULT;
     open_subtitle_decoder(p);
     subtitle_queue_reset(&p->subtitles);
+    queue_sidecar(p);
     pthread_mutex_lock(&p->lock);
     p->status.subtitle_track_current = track;
     pthread_mutex_unlock(&p->lock);
@@ -557,8 +578,16 @@ static void choose_streams(Player *p) {
         add_track(s->subtitle_tracks, &s->subtitle_track_count, st);
     }
     s->audio_track_current = p->audio ? track_of_stream(s->audio_tracks, s->audio_track_count, p->audio->index) : -1;
+    for (int i = 0; i < p->sidecar_count && s->subtitle_track_count < PLAYER_MAX_TRACKS; i++) {
+        PlayerTrack *track = &s->subtitle_tracks[s->subtitle_track_count++];
+        track->stream_index = SIDECAR_STREAM_BASE + i;
+        snprintf(track->label, sizeof track->label, "%s", p->sidecars[i].label);
+    }
     /* Subtitle tracks in a file are usually there to be read: show the first one unless one is
-       flagged default. */
+       flagged default. A subtitle file next to the video counts the same, unless it is forced (those
+       only cover foreign-language lines). */
+    for (int i = 0; default_subtitle < 0 && i < s->subtitle_track_count; i++)
+        if (s->subtitle_tracks[i].stream_index < SIDECAR_STREAM_BASE || !strstr(s->subtitle_tracks[i].label, "forced")) default_subtitle = i;
     if (default_subtitle < 0 && s->subtitle_track_count > 0) default_subtitle = 0;
     int requested_subtitle = p->options.subtitle_stream;
     if (requested_subtitle == PLAYER_TRACK_OFF) default_subtitle = -1;
@@ -738,8 +767,18 @@ static bool feed_reencoded_audio(Player *p, const AVFrame *frame, int64_t pts) {
     }
     int samples = swr_convert(sa->resampler, sa->planes, max_samples, (const uint8_t **)frame->extended_data, frame->nb_samples);
     if (samples <= 0) return true;
+    if (sa->base_pts_ns != NO_PTS) {
+        /* a gap or overlap in the source (a broadcast dropout, a skipped bad frame) restarts the
+           timeline here; otherwise everything after it would play early or late */
+        int64_t queued = sa->encoded_samples + av_audio_fifo_size(sa->fifo);
+        int64_t expected_ns = sa->base_pts_ns + av_rescale(queued, NS_PER_SEC, sa->out_rate);
+        if (llabs(pts - expected_ns) > REENCODE_RESYNC_NS) {
+            av_audio_fifo_reset(sa->fifo);
+            sa->base_pts_ns = NO_PTS;
+        }
+    }
     if (sa->base_pts_ns == NO_PTS) sa->base_pts_ns = pts, sa->encoded_samples = 0;
-    av_audio_fifo_write(sa->fifo, (void **)sa->planes, samples);
+    if (av_audio_fifo_write(sa->fifo, (void **)sa->planes, samples) < samples) return true;
     int frame_size = sa->encoder->frame_size;
     bool ok = true;
     while (ok && av_audio_fifo_size(sa->fifo) >= frame_size) {
@@ -749,9 +788,9 @@ static bool feed_reencoded_audio(Player *p, const AVFrame *frame, int64_t pts) {
         sa->encoded_samples += frame_size;
         if (avcodec_send_frame(sa->encoder, sa->encoder_frame) < 0) continue;
         while (ok && avcodec_receive_packet(sa->encoder, sa->encoded) == 0) {
-            /* the encoder's packets start initial_padding samples early: that's its delay, not sound */
-            int64_t samples_in = sa->encoded->pts + sa->encoder->initial_padding;
-            int64_t packet_pts = sa->base_pts_ns + av_rescale(samples_in, NS_PER_SEC, sa->out_rate);
+            /* the encoder's own pts: its first packets start initial_padding samples early, as the
+               decoder's priming output does */
+            int64_t packet_pts = sa->base_pts_ns + av_rescale(sa->encoded->pts, NS_PER_SEC, sa->out_rate);
             ok = feed(p, sa->encoded->data, (size_t)sa->encoded->size, packet_pts, PIPELINE_ES_AUDIO);
             av_packet_unref(sa->encoded);
         }
@@ -793,25 +832,26 @@ static bool feed_audio_packet(Player *p, AVPacket *pkt) {
     return feed(p, pkt->data, (size_t)pkt->size, pts, PIPELINE_ES_AUDIO);
 }
 
-static void decode_subtitle_packet(Player *p, AVPacket *pkt) {
-    if (!p->subtitle_decoder) return;
+/* One decoded subtitle packet as an item, or NULL. default_w/h: the canvas when the decoder gives none. */
+static SubtitleItem *subtitle_from_packet(AVCodecContext *decoder, const AVStream *stream, AVPacket *pkt, int default_w,
+                                          int default_h) {
     AVSubtitle sub;
     int got = 0;
-    int64_t pkt_pts = packet_pts_ns(pkt, p->subtitle);
-    if (avcodec_decode_subtitle2(p->subtitle_decoder, &sub, &got, pkt) < 0 || !got) return;
+    int64_t pkt_pts = packet_pts_ns(pkt, stream);
+    if (avcodec_decode_subtitle2(decoder, &sub, &got, pkt) < 0 || !got) return NULL;
     if (pkt_pts == NO_PTS) pkt_pts = sub.pts != AV_NOPTS_VALUE ? sub.pts * 1000 : NO_PTS;
     if (pkt_pts == NO_PTS) {
         avsubtitle_free(&sub);
-        return;
+        return NULL;
     }
     SubtitleItem *item = calloc(1, sizeof *item);
     item->start_ns = pkt_pts + (int64_t)sub.start_display_time * 1000000;
-    if (pkt->duration > 0) item->end_ns = pkt_pts + to_ns(pkt->duration, p->subtitle->time_base);
+    if (pkt->duration > 0) item->end_ns = pkt_pts + to_ns(pkt->duration, stream->time_base);
     else if (sub.end_display_time > 0 && sub.end_display_time != UINT32_MAX)
         item->end_ns = pkt_pts + (int64_t)sub.end_display_time * 1000000;
     else item->end_ns = SUBTITLE_OPEN_END;
-    item->canvas_w = p->subtitle_decoder->width > 0 ? p->subtitle_decoder->width : p->status.video_width;
-    item->canvas_h = p->subtitle_decoder->height > 0 ? p->subtitle_decoder->height : p->status.video_height;
+    item->canvas_w = decoder->width > 0 ? decoder->width : default_w;
+    item->canvas_h = decoder->height > 0 ? decoder->height : default_h;
     Buf text = {0};
     for (unsigned i = 0; i < sub.num_rects; i++) {
         const AVSubtitleRect *rect = sub.rects[i];
@@ -834,7 +874,232 @@ static void decode_subtitle_packet(Player *p, AVPacket *pkt) {
     if (text.len) item->text = buf_cstr(&text);
     else buf_free(&text);
     avsubtitle_free(&sub);
+    return item;
+}
+
+static void decode_subtitle_packet(Player *p, AVPacket *pkt) {
+    if (!p->subtitle_decoder) return;
+    SubtitleItem *item = subtitle_from_packet(p->subtitle_decoder, p->subtitle, pkt, p->status.video_width, p->status.video_height);
+    if (!item) return;
     subtitle_queue_push(&p->subtitles, item);
+    notify(p);
+}
+
+/* ---- subtitle files next to the video */
+
+static const char *const SIDECAR_EXTENSIONS[] = {".srt", ".ass", ".ssa", ".vtt"};
+
+static const char *two_letter_language(const char *code) {
+    static const struct { const char *code, *name; } LANGUAGES[] = {
+        {"en", "English"}, {"fr", "French"},  {"de", "German"},  {"es", "Spanish"},   {"it", "Italian"},
+        {"nl", "Dutch"},   {"pt", "Portuguese"}, {"sv", "Swedish"}, {"da", "Danish"}, {"fi", "Finnish"},
+        {"no", "Norwegian"}, {"nb", "Norwegian"}, {"pl", "Polish"}, {"ru", "Russian"}, {"ja", "Japanese"},
+        {"ko", "Korean"},  {"zh", "Chinese"}, {"ar", "Arabic"},  {"hi", "Hindi"},     {"si", "Sinhala"},
+        {"ta", "Tamil"},   {"tr", "Turkish"}, {"cs", "Czech"},   {"el", "Greek"},     {"he", "Hebrew"},
+        {"hu", "Hungarian"}, {"ro", "Romanian"}, {"uk", "Ukrainian"}, {"id", "Indonesian"}, {"vi", "Vietnamese"}};
+    for (size_t i = 0; i < ARRAY_LEN(LANGUAGES); i++)
+        if (strcasecmp(code, LANGUAGES[i].code) == 0) return LANGUAGES[i].name;
+    return NULL;
+}
+
+/* The label for Film.<tags>.srt: tags such as "en", "eng", "English" or "en.forced". */
+static void sidecar_label(const char *tags, const char *extension, char *out, size_t size) {
+    char language[48] = "", extra[48] = "";
+    char copy[96];
+    snprintf(copy, sizeof copy, "%s", tags);
+    char *rest = NULL;
+    for (char *tag = strtok_r(copy, ". _-", &rest); tag; tag = strtok_r(NULL, ". _-", &rest)) {
+        char lower[16];
+        snprintf(lower, sizeof lower, "%s", tag);
+        for (char *c = lower; *c; c++) *c = (char)(*c >= 'A' && *c <= 'Z' ? *c + 32 : *c);
+        const char *name = strlen(lower) == 2 ? two_letter_language(lower) : strlen(lower) == 3 ? language_name(lower) : NULL;
+        if (name && name != (const char *)lower && strcmp(name, lower) != 0 && !language[0]) snprintf(language, sizeof language, "%s", name);
+        else if (!strcmp(lower, "forced") || !strcmp(lower, "sdh") || !strcmp(lower, "cc")) snprintf(extra, sizeof extra, "%s", !strcmp(lower, "forced") ? "forced" : "SDH");
+        else if (!language[0] && strlen(tag) > 3) snprintf(language, sizeof language, "%c%s", tag[0] >= 'a' && tag[0] <= 'z' ? tag[0] - 32 : tag[0], tag + 1);
+    }
+    const char *format = !strcasecmp(extension, ".srt") ? "SRT" : !strcasecmp(extension, ".vtt") ? "WebVTT" : "ASS";
+    snprintf(out, size, "%s · %s · file%s%s", language[0] ? language : "Unknown language", format, extra[0] ? " · " : "", extra);
+}
+
+static bool valid_utf8(const unsigned char *text, size_t length) {
+    for (size_t i = 0; i < length;) {
+        int extra = text[i] < 0x80 ? 0 : (text[i] & 0xE0) == 0xC0 ? 1 : (text[i] & 0xF0) == 0xE0 ? 2 : (text[i] & 0xF8) == 0xF0 ? 3 : -1;
+        if (extra < 0 || i + (size_t)extra >= length + (extra ? 0 : 1)) return false;
+        for (int k = 1; k <= extra; k++)
+            if ((text[i + k] & 0xC0) != 0x80) return false;
+        i += (size_t)extra + 1;
+    }
+    return true;
+}
+
+/* Windows-1252 to UTF-8: older subtitle files are mostly in it, and FFmpeg drops text that isn't UTF-8. */
+static char *cp1252_to_utf8(const unsigned char *text, size_t length, size_t *out_length) {
+    static const uint16_t HIGH[32] = {0x20AC, 0x81,   0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+                                      0x2039, 0x0152, 0x8D,   0x017D, 0x8F,   0x90,   0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+                                      0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D,   0x017E, 0x0178};
+    char *out = malloc(length * 3 + 1), *o = out;
+    if (!out) return NULL;
+    for (size_t i = 0; i < length; i++) {
+        unsigned code = text[i] >= 0x80 && text[i] < 0xA0 ? HIGH[text[i] - 0x80] : text[i];
+        if (code < 0x80) *o++ = (char)code;
+        else if (code < 0x800) *o++ = (char)(0xC0 | code >> 6), *o++ = (char)(0x80 | (code & 0x3F));
+        else *o++ = (char)(0xE0 | code >> 12), *o++ = (char)(0x80 | (code >> 6 & 0x3F)), *o++ = (char)(0x80 | (code & 0x3F));
+    }
+    *o = 0;
+    *out_length = (size_t)(o - out);
+    return out;
+}
+
+typedef struct {
+    const uint8_t *data;
+    size_t length, position;
+} MemoryReader;
+
+static int read_memory(void *opaque, uint8_t *buffer, int size) {
+    MemoryReader *reader = opaque;
+    size_t left = reader->length - reader->position;
+    if (!left) return AVERROR_EOF;
+    size_t count = (size_t)size < left ? (size_t)size : left;
+    memcpy(buffer, reader->data + reader->position, count);
+    reader->position += count;
+    return (int)count;
+}
+
+/* Decodes a whole subtitle file into items, in content time. */
+static SubtitleItem *read_sidecar(const char *location, int canvas_w, int canvas_h) {
+    size_t length = 0;
+    char *text = any_file_read(location, &length);
+    if (!text) return NULL;
+    if (!valid_utf8((const unsigned char *)text, length)) {
+        size_t converted_length = 0;
+        char *converted = cp1252_to_utf8((const unsigned char *)text, length, &converted_length);
+        free(text);
+        if (!converted) return NULL;
+        text = converted, length = converted_length;
+    }
+    MemoryReader reader = {(const uint8_t *)text, length, 0};
+    unsigned char *io_buffer = av_malloc(4096);
+    AVIOContext *io = io_buffer ? avio_alloc_context(io_buffer, 4096, 0, &reader, read_memory, NULL, NULL) : NULL;
+    AVFormatContext *format = io ? avformat_alloc_context() : NULL;
+    if (format) format->pb = io;
+    const char *dot = strrchr(location, '.');
+    const AVInputFormat *input = av_find_input_format(dot && !strcasecmp(dot, ".vtt") ? "webvtt" : dot && !strcasecmp(dot, ".srt") ? "srt" : "ass");
+    if (!format || avformat_open_input(&format, NULL, input, NULL) < 0) {
+        if (io) av_freep(&io->buffer), avio_context_free(&io);
+        else av_free(io_buffer);
+        free(text);
+        return NULL;
+    }
+    SubtitleItem *head = NULL, **tail = &head;
+    int index = av_find_best_stream(format, AVMEDIA_TYPE_SUBTITLE, -1, -1, NULL, 0);
+    const AVCodec *codec = index >= 0 ? avcodec_find_decoder(format->streams[index]->codecpar->codec_id) : NULL;
+    AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : NULL;
+    if (decoder) {
+        AVStream *stream = format->streams[index];
+        avcodec_parameters_to_context(decoder, stream->codecpar);
+        decoder->pkt_timebase = stream->time_base;
+        if (avcodec_open2(decoder, codec, NULL) == 0) {
+            AVPacket *packet = av_packet_alloc();
+            while (packet && av_read_frame(format, packet) >= 0) {
+                SubtitleItem *item = packet->stream_index == index ? subtitle_from_packet(decoder, stream, packet, canvas_w, canvas_h) : NULL;
+                if (item) *tail = item, tail = &item->next;
+                av_packet_unref(packet);
+            }
+            av_packet_free(&packet);
+        }
+        avcodec_free_context(&decoder);
+    }
+    avformat_close_input(&format);
+    av_freep(&io->buffer);
+    avio_context_free(&io);
+    free(text);
+    return head;
+}
+
+static int compare_names(const void *a, const void *b) {
+    const char *left = *(const char *const *)a, *right = *(const char *const *)b;
+    return !left ? (right ? 1 : 0) : !right ? -1 : strcasecmp(left, right);
+}
+
+/* Lists the video's folder for Film.srt, Film.en.srt, ... (not for streams over HTTP). */
+static void find_sidecars(Player *p) {
+    if (!p->video || (strstr(p->url, "://") && !vfs_is_remote(p->url))) return;
+    const char *slash = strrchr(p->url, '/');
+    if (!slash) return;
+    char *folder = strndup(p->url, (size_t)(slash - p->url));
+    const char *name = slash + 1, *dot = strrchr(name, '.');
+    size_t base_length = dot ? (size_t)(dot - name) : strlen(name);
+    char **names = NULL;
+    int name_count = 0;
+    if (vfs_is_remote(p->url)) {
+        VfsEntry *entries = NULL;
+        char error[160];
+        if (vfs_list(folder, &entries, &name_count, error, sizeof error)) {
+            names = calloc((size_t)name_count + 1, sizeof *names);
+            for (int i = 0; i < name_count; i++) names[i] = entries[i].is_folder ? NULL : strdup(entries[i].name);
+            vfs_entries_free(entries, name_count);
+        } else {
+            name_count = 0;
+        }
+    } else {
+        DIR *dir = opendir(folder);
+        for (struct dirent *entry; dir && (entry = readdir(dir));) {
+            names = realloc(names, sizeof *names * (size_t)(name_count + 1));
+            names[name_count++] = strdup(entry->d_name);
+        }
+        if (dir) closedir(dir);
+    }
+    /* sorted: the order is the tracks' order, which a saved track choice refers to */
+    if (names) qsort(names, (size_t)name_count, sizeof *names, compare_names);
+    int64_t start_ns = p->format->start_time != AV_NOPTS_VALUE ? p->format->start_time * 1000 : 0;
+    for (int i = 0; i < name_count && p->sidecar_count < PLAYER_MAX_SIDECARS; i++) {
+        const char *candidate = names[i];
+        if (!candidate || strncmp(candidate, name, base_length) != 0) continue;
+        const char *extension = strrchr(candidate, '.');
+        bool subtitle_file = false;
+        for (size_t e = 0; extension && e < ARRAY_LEN(SIDECAR_EXTENSIONS); e++) subtitle_file |= !strcasecmp(extension, SIDECAR_EXTENSIONS[e]);
+        const char *tags = candidate + base_length;
+        if (!subtitle_file || (tags != extension && *tags != '.')) continue; /* Film2.srt is not Film's */
+        char *location = str_printf("%s/%s", folder, candidate);
+        SubtitleItem *items = read_sidecar(location, p->video->codecpar->width, p->video->codecpar->height);
+        free(location);
+        if (!items) continue;
+        for (SubtitleItem *item = items; item; item = item->next) {
+            item->start_ns += start_ns;
+            if (item->end_ns != SUBTITLE_OPEN_END) item->end_ns += start_ns;
+        }
+        char tag_text[96];
+        snprintf(tag_text, sizeof tag_text, "%.*s", (int)(extension - tags), tags);
+        sidecar_label(tag_text, extension, p->sidecars[p->sidecar_count].label, sizeof p->sidecars[0].label);
+        p->sidecars[p->sidecar_count++].items = items;
+        LOGI(TAG, "subtitle file %s", candidate);
+    }
+    for (int i = 0; i < name_count; i++) free(names[i]);
+    free(names);
+    free(folder);
+}
+
+static SubtitleItem *copy_subtitle(const SubtitleItem *source) {
+    SubtitleItem *copy = malloc(sizeof *copy);
+    if (!copy) return NULL;
+    *copy = *source;
+    copy->next = NULL;
+    copy->text = source->text ? strdup(source->text) : NULL;
+    for (int i = 0; i < source->image_count; i++) {
+        size_t bytes = (size_t)source->images[i].w * source->images[i].h * 4;
+        copy->images[i].rgba = malloc(bytes);
+        memcpy(copy->images[i].rgba, source->images[i].rgba, bytes);
+    }
+    return copy;
+}
+
+/* The shown file's lines go to the UI again: after choosing it, and after each seek (which drops them). */
+static void queue_sidecar(Player *p) {
+    if (p->sidecar_current < 0) return;
+    for (const SubtitleItem *item = p->sidecars[p->sidecar_current].items; item; item = item->next) {
+        SubtitleItem *copy = copy_subtitle(item);
+        if (copy) subtitle_queue_push(&p->subtitles, copy);
+    }
     notify(p);
 }
 
@@ -932,6 +1197,7 @@ static void do_seek(Player *p) {
     if (p->soft_audio.encoder) restart_ac3_encoder(&p->soft_audio);
     if (p->subtitle_decoder) avcodec_flush_buffers(p->subtitle_decoder);
     subtitle_queue_reset(&p->subtitles);
+    queue_sidecar(p);
 
     pthread_mutex_lock(&p->pipeline_lock);
     if (!pipeline_seek_ms(p->pipeline, target_pts / 1000000)) {
@@ -957,8 +1223,8 @@ static void handle_requests(Player *p) {
         int track = subtitle_request > 0 ? subtitle_request - 1 : -1;
         select_subtitle(p, track);
         /* Already-demuxed packets of the new track are behind us: a seek to the current position
-           brings its current subtitle back. */
-        if (track >= 0) {
+           brings its current subtitle back. A subtitle file is queued whole, so it needs none. */
+        if (track >= 0 && p->sidecar_current < 0) {
             int64_t position = player_position_pts_ns(p);
             pthread_mutex_lock(&p->lock);
             if (!p->seek_pending && position >= 0) {
@@ -1206,6 +1472,9 @@ static void *play_music(Player *p) {
 static void *player_main(void *arg) {
     Player *p = arg;
     if (!open_input(p)) return NULL;
+    p->sidecar_current = -1;
+    p->video = best_stream(p->format, AVMEDIA_TYPE_VIDEO, -1);
+    find_sidecars(p);
     choose_streams(p);
     if (!p->video && p->audio) return play_music(p);
     if (!p->video) return fail(p, "This file has no video or sound"), NULL;
@@ -1354,6 +1623,10 @@ int64_t player_position_pts_ns(Player *p) {
         if (elapsed_ms > CLOCK_MAX_EXTRAPOLATION_MS) elapsed_ms = CLOCK_MAX_EXTRAPOLATION_MS;
         position = p->clock_frame_pts_ns + elapsed_ms * 1000000;
     }
+    /* the pipeline's last reports after the end are no position: the clock stops at the end (only
+       then: a duration from the header can be short of the real end) */
+    int64_t end = p->status.duration_ns > 0 ? p->start_pts_ns + p->status.duration_ns : -1;
+    if (end > 0 && p->status.state == PLAYER_ENDED) position = end;
     pthread_mutex_unlock(&p->lock);
     return position;
 }
@@ -1514,6 +1787,7 @@ static void free_player(Player *p) {
     av_packet_free(&p->filtered);
     media_close(&p->format);
     subtitle_queue_destroy(&p->subtitles);
+    for (int i = 0; i < p->sidecar_count; i++) subtitle_list_free(p->sidecars[i].items);
     pthread_mutex_destroy(&p->lock);
     pthread_mutex_destroy(&p->pipeline_lock);
     pthread_cond_destroy(&p->wakeup);

@@ -72,6 +72,7 @@ typedef struct {
 } MenuRow;
 
 #define UP_NEXT_COUNTDOWN_MS 10000
+#define FINISHED_LINGER_MS 2000
 
 /* The music screen's controls, left to right, and the seek bar above them. */
 enum { MUSIC_SHUFFLE, MUSIC_PREVIOUS, MUSIC_PLAY, MUSIC_NEXT, MUSIC_REPEAT, MUSIC_BUTTONS, MUSIC_SEEK = MUSIC_BUTTONS };
@@ -118,6 +119,7 @@ static struct {
     float spinner_phase;
     /* Up Next: shown when a file ends and another follows it */
     int64_t up_next_deadline_ms; /* 0 = not showing */
+    int64_t ended_ms;            /* when a file with nothing after it ended; 0 while it plays */
     Motion up_next_slide;
     /* music */
     bool music;            /* the file has sound only */
@@ -330,6 +332,7 @@ static void play_song(int index) {
 
 void player_screen_close(void) {
     if (!g.player) return;
+    tv_keep_screen_on(false);
     images_pause_frames(false);
     save_resume_point();
     stop_player();
@@ -343,6 +346,14 @@ void player_screen_close(void) {
 }
 
 bool player_screen_is_open(void) { return g.player != NULL; }
+
+/* A film that ended with nothing after it: the screen stays a moment on its last picture, then the
+   folder comes back. */
+bool player_screen_finished(void) {
+    /* not while a seek back is landing or the menu is in use */
+    return g.ended_ms && g.status.state == PLAYER_ENDED && !g.status.seeking && !g.menu_open &&
+           mono_ms() - g.ended_ms >= FINISHED_LINGER_MS;
+}
 void player_screen_mark_dirty(void) { g.dirty = true; }
 bool player_screen_needs_redraw(void) { return g.dirty; }
 
@@ -710,9 +721,11 @@ static bool update_shown_subtitles(int64_t position) {
         g.subtitles = NULL;
         changed = true;
     }
-    SubtitleItem **end = &g.subtitles;
-    while (*end) end = &(*end)->next;
-    *end = arrived;
+    if (arrived) {
+        SubtitleItem **end = &g.subtitles;
+        while (*end) end = &(*end)->next;
+        *end = arrived;
+    }
     if (position < 0) return changed;
 
     SubtitleItem *visible[ARRAY_LEN(g.shown)];
@@ -835,6 +848,12 @@ int player_screen_tick(void) {
         if (next >= 0) play_song(next);
         else if (!g.status.paused) g.dirty = true;
         return next >= 0 ? 0 : 100;
+    }
+    if (g.status.state != PLAYER_ENDED) g.ended_ms = 0; /* played again from the end */
+    tv_keep_screen_on(g.music && g.status.state == PLAYER_PLAYING && !g.status.paused);
+    if (g.status.state == PLAYER_ENDED && !g.music && !has_next() && !g.ended_ms) {
+        save_resume_point(); /* finished: forgets this file's resume point */
+        g.ended_ms = mono_ms();
     }
     if (g.status.state == PLAYER_ENDED && has_next() && !g.up_next_deadline_ms) {
         save_resume_point(); /* finished: forgets this file's resume point */

@@ -8,4 +8,5 @@ bool tv_next_picture_mode(int direction) {
     return false;
 }
 void tv_power_off(void) {}
+void tv_keep_screen_on(bool on) { (void)on; }
 bool tv_can_power_off(void) { return false; }

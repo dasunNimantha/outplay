@@ -134,11 +134,16 @@ Works on the TV:
   output), synced lyrics from a `.lrc` beside the song, the next songs, a seek bar (Up, then
   Left/Right 10 s, or click it), and Shuffle, Previous, Play/Pause, Next and Repeat (off, album,
   song). CH+/CH- change songs. A song queues its whole folder; songs don't keep resume points.
-- **Playback:** HEVC 10-bit in hardware, DTS and AAC audio, VobSub, seeking, pause.
+- **Playback:** HEVC 10-bit in hardware, DTS and AAC audio, VobSub, seeking, pause. Surround DTS
+  and TrueHD go to the TV as Dolby Digital 5.1.
 - **Track menu:** switches audio and subtitles. Switching audio reopens the file at the same
   position (~0.5 s), because another track can need the other audio path.
+- **Subtitle files:** `Film.srt`, `Film.en.srt`, `Film.English.forced.srt` (also `.ass`, `.ssa`,
+  `.vtt`) next to a video on a drive or share are offered as tracks, named by their language tag.
+  Files that aren't UTF-8 are read as Windows-1252.
 - **Up Next:** when a file ends, the next file in its folder starts after a 10 s countdown. OK
-  plays it at once, Back stops.
+  plays it at once, Back stops. With nothing after it, the folder comes back.
+- **Music** keeps the TV's screen saver away while it plays.
 - **Chapters:** shown as marks on the scrubber; CH+/− jumps between them.
 - **Buffering:** shown when no new picture arrives for over a second while playing.
 - **Network opens:** retried up to 3 times. Plex once stalled a new connection right after a

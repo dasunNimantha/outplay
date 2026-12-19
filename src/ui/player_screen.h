@@ -13,6 +13,8 @@ void player_screen_pointer(float x, float y, bool click);
 /* Saves the resume point and stops playback. */
 void player_screen_close(void);
 bool player_screen_is_open(void);
+/* true once a file ended with nothing to play after it: the app closes the screen */
+bool player_screen_finished(void);
 /* False when the key closes the player (Back). */
 bool player_screen_key(const KeyPress *kp);
 void player_screen_click(void);
