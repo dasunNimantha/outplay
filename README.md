@@ -30,7 +30,7 @@ Download `com.dasun.outplay_<version>_arm.ipk` from the
   `luna-send -n 1 luna://org.webosbrew.hbchannel.service/install '{"ipkUrl":"<link to the .ipk>"}'`.
 - **Homebrew Channel:** add this repository in its settings (Extra repositories), then install and
   update Outplay from the channel:
-  `https://github.com/dasunNimantha/outplay/releases/latest/download/apps.json`
+  `https://raw.githubusercontent.com/dasunNimantha/outplay/main/repo/apps.json`
 - **TV without root:** turn on Developer Mode (LG's *Developer Mode* app with an LG developer account),
   then install with webOS Dev Manager or `ares-install`.
 

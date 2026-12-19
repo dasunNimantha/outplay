@@ -82,8 +82,9 @@ jobs:
               json.dump(manifest, f)
           print(json.dumps(manifest, indent=2))
           # A one-app repository for the Homebrew Channel's "extra repositories" setting, so Outplay
-          # installs and updates there before (or without) the central listing. Its package link
-          # is absolute: the file is read from releases/latest/download/.
+          # installs and updates there before (or without) the central listing. It is served from
+          # repo/apps.json on main (raw.githubusercontent.com allows the channel's cross-origin
+          # fetch; release downloads don't), so its package link is absolute.
           tag = os.environ.get('GITHUB_REF_NAME', 'v' + app['version'])
           listed = dict(manifest, ipkUrl='https://github.com/dasunNimantha/outplay/releases/download/%s/%s' % (tag, ipk),
                         ipkSize=os.path.getsize('dist/' + ipk))
@@ -111,3 +112,17 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.ipk dist/*.manifest.json dist/apps.json dist/SHA256SUMS \
             --title "Outplay $GITHUB_REF_NAME" --notes-file docs/release-notes.md
+
+      - name: Update the Homebrew Channel repository on main
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          git fetch --depth 1 origin main
+          git worktree add "$RUNNER_TEMP/main" FETCH_HEAD
+          mkdir -p "$RUNNER_TEMP/main/repo"
+          cp dist/apps.json "$RUNNER_TEMP/main/repo/apps.json"
+          cd "$RUNNER_TEMP/main"
+          git add repo/apps.json
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Homebrew Channel repository for $GITHUB_REF_NAME"
+          git push origin HEAD:main
