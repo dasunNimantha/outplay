@@ -23,14 +23,15 @@ typedef struct {
 typedef struct VideoDecoder VideoDecoder;
 
 /* helper_path: the helper's executable, or NULL to decode in this process. The decoded pictures go
-   into `frames`, which this sets up (video_frames_init) at the stream's size. */
+   into `frames`, which this sets up (video_frames_init) at the stream's size. stop: once set, every
+   wait on the helper gives up (playback is closing). */
 VideoDecoder *video_decoder_open(const AVCodecParameters *par, AVRational time_base, int threads,
-                                 const char *helper_path, VideoFrameQueue *frames);
+                                 const char *helper_path, VideoFrameQueue *frames, const volatile int *stop);
 /* pkt NULL: the end of the stream, the decoder gives up its last pictures. */
 void video_decoder_send(VideoDecoder *d, const AVPacket *pkt);
 /* The next picture decoded from what was sent, false once it wants more. One of take and skip must
-   follow each picture. stop: set while waiting for the helper, it gives up. */
-bool video_decoder_next(VideoDecoder *d, VideoPicture *out, const volatile int *stop);
+   follow each picture. */
+bool video_decoder_next(VideoDecoder *d, VideoPicture *out);
 /* Writes the picture (8-bit NV12 at the frames' size) into slot; false when it couldn't (the helper
    died: the slot holds nothing). */
 bool video_decoder_take(VideoDecoder *d, VideoFrame *slot);
@@ -42,8 +43,8 @@ bool video_decoder_skips_loop_filter(const VideoDecoder *d);
 bool video_decoder_skips_frames(const VideoDecoder *d);
 /* True once after the helper died and decoding moved into this process. */
 bool video_decoder_take_lost(VideoDecoder *d);
-/* "the decoder helper (Lavc62.11.100)" or "this process (Lavc59.37.100)", for the log. */
-const char *video_decoder_describe(const VideoDecoder *d);
+/* The helper died and decoding couldn't start in this process either: no more pictures come. */
+bool video_decoder_broken(const VideoDecoder *d);
 /* Ends decoding (the helper exits, its memory is freed); the frames stay for the UI to draw. */
 void video_decoder_stop(VideoDecoder *d);
 /* Frees the frames' memory too: the UI must be done drawing them. */

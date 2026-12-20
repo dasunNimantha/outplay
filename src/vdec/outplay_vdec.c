@@ -53,7 +53,7 @@ static void reply(uint32_t type, const void *body, uint32_t size) {
 
 /* Reads exactly `expected` bytes of body, skipping anything longer (a newer Outplay's extra fields). */
 static void read_body(const VhHeader *header, void *body, uint32_t expected) {
-    memset(body, 0, expected);
+    if (expected) memset(body, 0, expected);
     uint32_t wanted = header->size < expected ? header->size : expected;
     read_all_or_exit(body, wanted);
     for (uint32_t left = header->size - wanted; left > 0;) {
@@ -175,7 +175,9 @@ int main(int argc, char **argv) {
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (argc < 2 || getppid() != (pid_t)atoi(argv[1])) return 1;
     signal(SIGPIPE, SIG_IGN);
-    for (int fd = VIDEO_HELPER_FRAMES_FD + 1; fd < 1024; fd++) close(fd); /* Outplay's, inherited */
+    long open_max = sysconf(_SC_OPEN_MAX);
+    if (open_max < 0 || open_max > 65536) open_max = 65536;
+    for (int fd = VIDEO_HELPER_FRAMES_FD + 1; fd < open_max; fd++) close(fd); /* Outplay's, inherited */
     av_log_set_level(AV_LOG_QUIET);
     const char *die_after = getenv("OUTPLAY_VDEC_DIE_AFTER");
     if (die_after) pictures_until_death = atol(die_after);

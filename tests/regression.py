@@ -268,8 +268,15 @@ def main():
             case, report = run('hi10p.mkv', 'software video helper missing', OUTPLAY_VIDEO_HELPER=os.path.join(folder, 'no-such-helper'))
             check(case, 'decoding in this process' in report['log'], 'decodes in this process')
             check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+            # a helper that starts and exits at once: what a 64-bit helper does on a 32-bit kernel
+            case, report = run('hi10p.mkv', 'software video helper exits at once', OUTPLAY_VIDEO_HELPER=shutil.which('false') or '/bin/false')
+            check(case, "didn't open the stream" in report['log'], 'the helper is given up on')
+            check(case, 'decoding in this process' in report['log'], 'decodes in this process')
+            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
             case, report = run('hi10p.mkv', 'software video helper dies', OUTPLAY_VDEC_DIE_AFTER=40)
             check(case, 'killed by signal' in report['log'], 'the helper died part-way')
+            check(case, 'co located POCs unavailable' not in report['log'] and 'decode_slice_header error' not in report['log'],
+                  'nothing from the middle of a GOP reaches the new decoder')
             check(case, report.get('state') == STATE_ENDED, f"plays on to the end (state {report.get('state')})")
             check(case, report.get('pictures', 0) >= pictures_in_clip * 0.9, f"shows the pictures ({report.get('pictures')})")
             check(case, report.get('last_picture') == through_helper.get('last_picture'), 'the same last picture')

@@ -79,3 +79,11 @@ typedef struct {
 typedef struct {
     uint32_t slot;
 } VhSlot;
+
+/* The same layout on both sides (armv7 and aarch64): the tests only run both sides on one. */
+_Static_assert(sizeof(VhHeader) == 8, "VhHeader layout");
+_Static_assert(sizeof(VhOpen) == 40, "VhOpen layout");
+_Static_assert(sizeof(VhPacket) == 32, "VhPacket layout");
+_Static_assert(sizeof(VhOpened) == 64, "VhOpened layout");
+_Static_assert(sizeof(VhPicture) == 24, "VhPicture layout");
+_Static_assert(sizeof(VhDiscard) == 8 && sizeof(VhSlot) == 4, "VhDiscard, VhSlot layout");

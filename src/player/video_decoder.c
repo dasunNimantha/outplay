@@ -1,3 +1,4 @@
+#define _GNU_SOURCE /* POSIX_SPAWN_USEVFORK */
 #include "video_decoder.h"
 
 #include <errno.h>
@@ -19,8 +20,10 @@
 
 #define TAG "video"
 
-/* The helper answers within one picture's decoding time; this long silent, it is stuck. */
+/* The helper answers within one picture's decoding time; this long silent, it is stuck. Starting
+   (loading the binary, opening FFmpeg) has a shorter limit: in-process decoding is the better bet. */
 #define HELPER_ANSWER_TIMEOUT_MS 10000
+#define HELPER_OPEN_TIMEOUT_MS 3000
 #define HELPER_POLL_SLICE_MS 100
 /* glibc before 2.27 (the webOS SDK has 2.12) has no wrapper, and its headers may lack the number */
 #ifndef SYS_memfd_create
@@ -42,7 +45,9 @@ struct VideoDecoder {
     VideoFrameQueue *frames;
     bool frames_ready;
     bool skip_loop_filter_nonref, skip_frame_nonref;
-    bool lost; /* the helper died: not yet reported */
+    bool lost;   /* the helper died: not yet reported */
+    bool broken; /* the helper died and decoding here couldn't start either */
+    const volatile int *stop; /* set: waits on the helper give up */
     char description[96];
 
     /* in this process */
@@ -83,11 +88,24 @@ static VideoPictureFormat local_format(int format) {
 
 /* ---- the helper */
 
-static bool write_all(int fd, const void *buffer, size_t length) {
+/* Waits for the socket in slices, so a stop isn't held up; false once stopped or timed out. */
+static bool wait_socket(VideoDecoder *d, short events, int timeout_ms) {
+    for (int waited_ms = 0;;) {
+        struct pollfd ready = {.fd = d->socket_fd, .events = events};
+        int polled = poll(&ready, 1, HELPER_POLL_SLICE_MS);
+        if (polled < 0 && errno == EINTR) continue;
+        if (polled < 0) return false;
+        if (polled > 0) return true;
+        if ((d->stop && *d->stop) || (waited_ms += HELPER_POLL_SLICE_MS) >= timeout_ms) return false;
+    }
+}
+
+static bool write_all(VideoDecoder *d, const void *buffer, size_t length) {
     const uint8_t *bytes = buffer;
     while (length > 0) {
-        ssize_t written = send(fd, bytes, length, MSG_NOSIGNAL); /* a dead helper: an error, not SIGPIPE */
-        if (written < 0 && errno == EINTR) continue;
+        if (!wait_socket(d, POLLOUT, HELPER_ANSWER_TIMEOUT_MS)) return false;
+        ssize_t written = send(d->socket_fd, bytes, length, MSG_NOSIGNAL | MSG_DONTWAIT); /* dead: an error, not SIGPIPE */
+        if (written < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (written <= 0) return false;
         bytes += written, length -= (size_t)written;
     }
@@ -97,23 +115,14 @@ static bool write_all(int fd, const void *buffer, size_t length) {
 static bool send_message(VideoDecoder *d, uint32_t type, const void *body, uint32_t body_size, const void *data,
                          uint32_t data_size) {
     VhHeader header = {.type = type, .size = body_size + data_size};
-    return write_all(d->socket_fd, &header, sizeof header) && (!body_size || write_all(d->socket_fd, body, body_size)) &&
-           (!data_size || write_all(d->socket_fd, data, data_size));
+    return write_all(d, &header, sizeof header) && (!body_size || write_all(d, body, body_size)) &&
+           (!data_size || write_all(d, data, data_size));
 }
 
-/* Waits for the helper in slices, so a stop isn't held up. */
-static bool read_all(VideoDecoder *d, void *buffer, size_t length, const volatile int *stop) {
+static bool read_all(VideoDecoder *d, void *buffer, size_t length, int timeout_ms) {
     uint8_t *bytes = buffer;
-    int waited_ms = 0;
     while (length > 0) {
-        struct pollfd ready = {.fd = d->socket_fd, .events = POLLIN};
-        int polled = poll(&ready, 1, HELPER_POLL_SLICE_MS);
-        if (polled < 0 && errno == EINTR) continue;
-        if (polled < 0) return false;
-        if (polled == 0) {
-            if ((stop && *stop) || (waited_ms += HELPER_POLL_SLICE_MS) >= HELPER_ANSWER_TIMEOUT_MS) return false;
-            continue;
-        }
+        if (!wait_socket(d, POLLIN, timeout_ms)) return false;
         ssize_t got = recv(d->socket_fd, bytes, length, 0);
         if (got < 0 && errno == EINTR) continue;
         if (got <= 0) return false;
@@ -123,16 +132,16 @@ static bool read_all(VideoDecoder *d, void *buffer, size_t length, const volatil
 }
 
 /* The next message, its body read into `body` (up to body_capacity; any more is discarded). */
-static bool read_message(VideoDecoder *d, uint32_t *type, void *body, uint32_t body_capacity, const volatile int *stop) {
+static bool read_message(VideoDecoder *d, uint32_t *type, void *body, uint32_t body_capacity, int timeout_ms) {
     VhHeader header;
-    if (!read_all(d, &header, sizeof header, stop)) return false;
+    if (!read_all(d, &header, sizeof header, timeout_ms)) return false;
     *type = header.type;
     uint32_t wanted = header.size < body_capacity ? header.size : body_capacity;
-    if (wanted && !read_all(d, body, wanted, stop)) return false;
+    if (wanted && !read_all(d, body, wanted, timeout_ms)) return false;
     for (uint32_t left = header.size - wanted; left > 0;) {
         uint8_t discard[256];
         uint32_t chunk = left < sizeof discard ? left : (uint32_t)sizeof discard;
-        if (!read_all(d, discard, chunk, stop)) return false;
+        if (!read_all(d, discard, chunk, timeout_ms)) return false;
         left -= chunk;
     }
     return true;
@@ -167,7 +176,10 @@ static void lose_helper(VideoDecoder *d, const char *what) {
     d->remote = false;
     d->remote_has_output = false;
     d->lost = true;
-    if (!open_local(d)) LOGI(TAG, "couldn't open the decoder here either");
+    if (!open_local(d)) {
+        LOGI(TAG, "couldn't open the decoder here either");
+        d->broken = true;
+    }
 }
 
 static int make_shared_memory(size_t bytes) {
@@ -218,17 +230,26 @@ static bool open_remote(VideoDecoder *d, const char *helper_path) {
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, sockets[1], VIDEO_HELPER_SOCKET_FD);
     posix_spawn_file_actions_adddup2(&actions, frames_fd, VIDEO_HELPER_FRAMES_FD);
+    /* glibc before 2.24 forks (copying this large process) unless asked for vfork */
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+#ifdef POSIX_SPAWN_USEVFORK
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_USEVFORK);
+#endif
     char parent_pid[16];
     snprintf(parent_pid, sizeof parent_pid, "%d", (int)getpid());
     char *const argv[] = {(char *)helper_path, parent_pid, NULL};
-    int spawned = posix_spawn(&d->helper_pid, helper_path, &actions, NULL, argv, environ);
+    int spawned = posix_spawn(&d->helper_pid, helper_path, &actions, &attributes, argv, environ);
     posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
     close(sockets[1]);
     close(frames_fd); /* the mapping and the helper's copy keep it */
     d->socket_fd = sockets[0];
     if (spawned != 0) {
         LOGI(TAG, "decoder helper didn't start: %s", strerror(spawned));
         d->helper_pid = 0;
+        close(d->socket_fd);
+        d->socket_fd = -1;
         return false;
     }
     VhOpen open_message = {.protocol = VIDEO_HELPER_PROTOCOL, .threads = (uint32_t)d->threads,
@@ -240,7 +261,7 @@ static bool open_remote(VideoDecoder *d, const char *helper_path) {
     uint32_t type = 0;
     /* a 64-bit binary on a 32-bit kernel fails exec after the spawn: the socket just closes */
     if (!send_message(d, VH_OPEN, &open_message, sizeof open_message, d->par->extradata, open_message.extradata_size) ||
-        !read_message(d, &type, &opened, sizeof opened, NULL) || type != VH_OPENED || !opened.ok ||
+        !read_message(d, &type, &opened, sizeof opened, HELPER_OPEN_TIMEOUT_MS) || type != VH_OPENED || !opened.ok ||
         opened.protocol != VIDEO_HELPER_PROTOCOL) {
         LOGI(TAG, "decoder helper didn't open the stream: decoding in this process");
         end_helper(d);
@@ -255,10 +276,11 @@ static bool open_remote(VideoDecoder *d, const char *helper_path) {
 /* ---- either */
 
 VideoDecoder *video_decoder_open(const AVCodecParameters *par, AVRational time_base, int threads,
-                                 const char *helper_path, VideoFrameQueue *frames) {
+                                 const char *helper_path, VideoFrameQueue *frames, const volatile int *stop) {
     VideoDecoder *d = calloc(1, sizeof *d);
     if (!d) return NULL;
     d->socket_fd = -1;
+    d->stop = stop;
     d->time_base = time_base;
     d->threads = threads;
     d->frames = frames;
@@ -307,13 +329,13 @@ void video_decoder_send(VideoDecoder *d, const AVPacket *pkt) {
     if (d->local) avcodec_send_packet(d->local, pkt);
 }
 
-bool video_decoder_next(VideoDecoder *d, VideoPicture *out, const volatile int *stop) {
+bool video_decoder_next(VideoDecoder *d, VideoPicture *out) {
     if (d->remote) {
         if (!d->remote_has_output) return false;
         VhPicture picture;
         uint32_t type = 0;
-        if (!read_message(d, &type, &picture, sizeof picture, stop)) {
-            if (!(stop && *stop)) lose_helper(d, "waiting for a picture");
+        if (!read_message(d, &type, &picture, sizeof picture, HELPER_ANSWER_TIMEOUT_MS)) {
+            if (!(d->stop && *d->stop)) lose_helper(d, "waiting for a picture");
             return false;
         }
         if (type == VH_WANTS_INPUT) {
@@ -343,8 +365,8 @@ bool video_decoder_take(VideoDecoder *d, VideoFrame *slot) {
         VhSlot message = {.slot = (uint32_t)(slot - d->frames->frames)};
         uint32_t type = 0;
         if (!send_message(d, VH_CONVERT, &message, sizeof message, NULL, 0) ||
-            !read_message(d, &type, NULL, 0, NULL) || type != VH_CONVERTED) {
-            lose_helper(d, "converting a picture");
+            !read_message(d, &type, NULL, 0, HELPER_ANSWER_TIMEOUT_MS) || type != VH_CONVERTED) {
+            if (!(d->stop && *d->stop)) lose_helper(d, "converting a picture");
             return false;
         }
         return true;
@@ -402,8 +424,8 @@ bool video_decoder_take_lost(VideoDecoder *d) {
     return lost;
 }
 
-const char *video_decoder_describe(const VideoDecoder *d) {
-    return d->description;
+bool video_decoder_broken(const VideoDecoder *d) {
+    return d->broken;
 }
 
 void video_decoder_stop(VideoDecoder *d) {

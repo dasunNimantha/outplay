@@ -1618,6 +1618,8 @@ static void *decode_video(void *arg) {
     Player *p = arg;
     SoftwareVideo *sv = &p->soft_video;
     int generation = 0;
+    /* decoding moved here mid-stream: packets are dropped until the seek it asked for lands */
+    bool awaiting_keyframe_seek = false;
     int64_t last_published_ms = 0, last_pts_ns = NO_PTS;
     bool reported_bad_frame = false;
     AVRational frame_rate = p->video->avg_frame_rate;
@@ -1635,12 +1637,17 @@ static void *decode_video(void *arg) {
         bool flush = sv->generation != generation;
         generation = sv->generation;
         pthread_mutex_unlock(&p->lock);
+        if (awaiting_keyframe_seek && !flush) {
+            av_packet_free(&pkt); /* from the middle of a GOP: the new decoder can't use it */
+            continue;
+        }
+        awaiting_keyframe_seek = false;
         if (flush) video_decoder_flush(sv->decoder);
         video_decoder_send(sv->decoder, pkt); /* NULL: the end, the decoder gives up its last pictures */
         bool end_of_file = !pkt;
         av_packet_free(&pkt);
         VideoPicture picture;
-        while (video_decoder_next(sv->decoder, &picture, &p->stop)) {
+        while (video_decoder_next(sv->decoder, &picture)) {
             int64_t pts_ns = to_ns(picture.timestamp, p->video->time_base);
             if (pts_ns == NO_PTS && last_pts_ns != NO_PTS) pts_ns = last_pts_ns + frame_duration_ns;
             if (pts_ns != NO_PTS) last_pts_ns = pts_ns;
@@ -1705,8 +1712,13 @@ static void *decode_video(void *arg) {
             }
         }
         if (video_decoder_take_lost(sv->decoder)) {
+            if (video_decoder_broken(sv->decoder)) {
+                fail(p, "The video decoder stopped, and couldn't be restarted");
+                break;
+            }
             /* decoding moved into this process mid-stream: it needs a keyframe, so playback seeks to
                where it is (the main loop carries it out) */
+            awaiting_keyframe_seek = true;
             int64_t position = player_position_pts_ns(p);
             pthread_mutex_lock(&p->lock);
             if (!p->seek_pending) {
@@ -1820,7 +1832,8 @@ static char *video_helper_path(void) {
 static bool open_software_video(Player *p) {
     SoftwareVideo *sv = &p->soft_video;
     char *helper = video_helper_path();
-    sv->decoder = video_decoder_open(p->video->codecpar, p->video->time_base, SOFTWARE_VIDEO_THREADS, helper, &sv->frames);
+    sv->decoder = video_decoder_open(p->video->codecpar, p->video->time_base, SOFTWARE_VIDEO_THREADS, helper,
+                                     &sv->frames, &p->stop);
     free(helper);
     if (!sv->decoder) return false;
     pthread_cond_init(&sv->packets_changed, NULL);
