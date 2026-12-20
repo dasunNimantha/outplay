@@ -65,10 +65,20 @@ file / URL ─► FFmpeg demux (bundled FFmpeg 5.1) ─────────�
   hardware.
 - **10-bit H.264** (Hi10P, common for anime), which LG's decoders can't play, is decoded by Outplay
   up to 1080p: three FFmpeg threads, converted to 8-bit with NEON and drawn with a YUV shader in the
-  UI window, timed by the sound played through SDL audio (as music is). The TV's CPU decodes 1080p
-  High 10 at about 1.4× real time at typical anime bitrates (5–6 Mbit/s). Busier video (around
-  9 Mbit/s) can't keep up: late pictures are dropped, non-reference pictures aren't decoded until it's
-  back on time, and the picture stays in sync. Seeking starts from the keyframe before the target.
+  UI window, timed by the sound played through SDL audio (as music is).
+  - The decoding runs in `outplay-vdec`, a static 64-bit helper process with its own FFmpeg (H.264
+    only). The TV's userland is 32-bit, but its kernel is 64-bit, and FFmpeg's aarch64 code has NEON
+    for 10-bit H.264, which the arm32 code lacks. Outplay sends it the demuxed packets over a socket,
+    and it writes 8-bit NV12 pictures into memory the two share.
+  - On a 43UR7550 (four cores at 1.0 GHz), the helper decodes 1080p High 10 about 45% faster than
+    FFmpeg in Outplay's own process: 46 against 31 fps at 6–9 Mbit/s. Playing a film takes about
+    1.5 cores instead of 2.5, and about 20 MB less memory.
+  - TVs that can't run it (a 32-bit kernel) decode in Outplay's own process. If the helper dies
+    part-way (the TV runs out of memory), decoding moves there and playback seeks back to where it
+    was.
+  - Video too busy to decode in time: late pictures are dropped, non-reference pictures aren't
+    decoded until it's back on time, and the picture stays in sync. Seeking starts from the keyframe
+    before the target.
 
 Measured on the TV with a 1080p HEVC Main 10 + DTS 5.1 + VobSub Matroska file from local storage:
 the file opens in 7–170 ms, the TV decoder is ready after 0.3–1.2 s, and the first picture arrives
@@ -188,6 +198,7 @@ environment or in `tools/local.env`.
 
 ```sh
 tools/build-ffmpeg.sh   # once: cross-compiles FFmpeg 5.1.6 (checksum-pinned, LGPL) into build-ffmpeg/install
+tools/build-vdec.sh     # once: the 64-bit video decoder helper with FFmpeg 9.1 (Bootlin's aarch64 toolchain, both checksum-pinned)
 tools/build-deps.sh tv  # once: libsmb2 6.3 and libnfs 7.0.3 (checksum-pinned) into build-deps/tv
 tools/build-deps.sh host # once: the same for the laptop preview and tests
 tools/package.sh        # builds build-tv/outplay and dist/com.dasun.outplay_<version>_arm.ipk
@@ -229,7 +240,9 @@ With FFmpeg's development packages and the `ffmpeg` command installed, ctest als
 player against a stand-in for the TV's pipeline:
 - H.264, HEVC, VP9, DTS re-encoded to AC3, MP3 music and subtitle files on the hardware route;
 - DivX/XviD, MPEG-2 and MJPEG through the TV's media server, including resume and seeking;
-- 10-bit H.264 decoded in software, with and without sound, including resume and seeking;
+- 10-bit H.264 decoded in software, with and without sound, including resume and seeking, through
+  the decoder helper and in Outplay's own process (the same pictures), and when the helper is missing
+  or dies part-way;
 - the MP2 refusal.
 
 GitHub Actions runs the same tests on every push and pull request.
@@ -257,6 +270,8 @@ A launch parameter `{"target":"<path or URL>"}` plays straight away; Back then q
 | `src/player/pipeline.cpp` | C wrapper over StarfishMediaAPIs |
 | `src/player/media_info.c` | which codecs the TV decodes, and the Load payload |
 | `src/player/video_frames.c` | pictures decoded in software, waiting for the UI; 10-bit to NV12 conversion |
+| `src/player/video_decoder.c` | software video decoding, in the helper or in this process |
+| `src/vdec/outplay_vdec.c`, `src/player/video_helper_protocol.h` | the 64-bit decoder helper and its messages |
 | `src/player/subtitles.c` | subtitle queue between threads, bitmap and ASS conversion |
 | `src/app.c` | switches between the browser and the player |
 | `src/ui/browser.c` | the browser screen |
@@ -268,11 +283,12 @@ A launch parameter `{"target":"<path or URL>"}` plays straight away; Back then q
 | `src/main.c` | window, launch parameters, main loop, test control pipe |
 | `src/ui/`, `src/core/`, `src/platform_*.c` | GLES renderer, fonts, keys and webOS glue, taken from Flick for webOS |
 | `tools/build-ffmpeg.sh` | the bundled FFmpeg's build (LGPL 2.1; its source is fetched and checked by SHA-256) |
+| `tools/build-vdec.sh` | the decoder helper's build, with its own FFmpeg |
 | `third_party/ffmpeg-5.0/` | FFmpeg 5.0 public headers (LGPL 2.1), for the host tests |
 
 ## Licences
 
-Outplay is GPLv3 (`LICENSE`). It carries FFmpeg 5.1.6, libsmb2 and libnfs (LGPL-2.1), cJSON (MIT),
+Outplay is GPLv3 (`LICENSE`). It carries FFmpeg 5.1.6 and 9.1, libsmb2 and libnfs (LGPL-2.1), cJSON (MIT),
 stb (MIT / public domain) and the Nunito Sans, Inter, JetBrains Mono and Noto Sans fonts (SIL OFL);
 `THIRD_PARTY_NOTICES.md` lists them with their sources, and the licence texts are in `licenses/` and
 in the package. LG's libraries and font are the TV's own and aren't distributed.

@@ -9,27 +9,30 @@
 #define HAVE_NEON 1
 #endif
 
-bool video_frames_init(VideoFrameQueue *q, int width, int height) {
+size_t video_frame_bytes(int width, int height) {
+    return (size_t)(width & ~1) * (height & ~1) * 3 / 2;
+}
+
+bool video_frames_init(VideoFrameQueue *q, int width, int height, uint8_t *memory) {
     memset(q, 0, sizeof *q);
     q->width = width & ~1, q->height = height & ~1;
+    size_t frame_bytes = video_frame_bytes(width, height), luma_bytes = (size_t)q->width * q->height;
+    q->owns_memory = !memory;
+    q->memory = memory ? memory : malloc(frame_bytes * VIDEO_FRAME_COUNT);
+    if (!q->memory) return false;
     pthread_mutex_init(&q->lock, NULL);
     pthread_cond_init(&q->changed, NULL);
     for (int i = 0; i < VIDEO_FRAME_COUNT; i++) {
-        q->frames[i].luma = malloc((size_t)q->width * q->height);
-        q->frames[i].chroma = malloc((size_t)q->width * q->height / 2);
-        if (!q->frames[i].luma || !q->frames[i].chroma) {
-            video_frames_destroy(q);
-            return false;
-        }
+        q->frames[i].luma = q->memory + frame_bytes * i;
+        q->frames[i].chroma = q->frames[i].luma + luma_bytes;
     }
     return true;
 }
 
 void video_frames_destroy(VideoFrameQueue *q) {
-    for (int i = 0; i < VIDEO_FRAME_COUNT; i++) {
-        free(q->frames[i].luma), free(q->frames[i].chroma);
-        q->frames[i].luma = q->frames[i].chroma = NULL;
-    }
+    if (q->owns_memory) free(q->memory);
+    q->memory = NULL;
+    for (int i = 0; i < VIDEO_FRAME_COUNT; i++) q->frames[i].luma = q->frames[i].chroma = NULL;
     pthread_cond_destroy(&q->changed);
     pthread_mutex_destroy(&q->lock);
 }

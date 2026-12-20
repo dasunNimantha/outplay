@@ -140,7 +140,7 @@ static void test_video_frame_convert(void) {
 
 static void test_video_frame_queue(void) {
     VideoFrameQueue q;
-    CHECK(video_frames_init(&q, 64, 37)); /* odd height rounds down */
+    CHECK(video_frames_init(&q, 64, 37, NULL)); /* odd height rounds down */
     CHECK(q.width == 64 && q.height == 36);
     int stop = 0;
     bool is_new;

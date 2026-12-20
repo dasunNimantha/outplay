@@ -26,6 +26,7 @@
 #include "media_info.h"
 #include "pipeline.h"
 #include "spectrum.h"
+#include "video_decoder.h"
 #include "video_frames.h"
 
 #define TAG "player"
@@ -76,9 +77,8 @@ typedef struct {
    UI, timed by the sound played through SDL (as music is), or by the wall clock without sound. */
 #define VIDEO_PACKET_CAPACITY 256
 typedef struct {
-    AVCodecContext *decoder; /* set: this file plays this way */
+    VideoDecoder *decoder; /* set: this file plays this way */
     VideoFrameQueue frames;
-    bool frames_ready;
     pthread_t thread;
     bool thread_started;
     /* Under the player lock: the packets for the decoder thread (NULL is the end of the file). */
@@ -1572,7 +1572,8 @@ static void *play_music(Player *p) {
 
 /* ---- video decoded here: 10-bit H.264, which LG's video decoders can't play */
 
-/* Up to 1080p: this CPU decodes 1080p High 10 at about 1.4x real time with three threads. */
+/* Up to 1080p: with three threads, a 43UR7550 decodes 1080p High 10 at 6-9 Mbit/s at about 1.9x real
+   time in the 64-bit helper, 1.3x in this process. */
 #define SOFTWARE_VIDEO_MAX_PIXELS (1920 * 1088)
 #define SOFTWARE_VIDEO_THREADS 3
 /* Packets read ahead for the decoder (about four seconds at 24 fps). */
@@ -1615,13 +1616,12 @@ static bool video_packets_push(Player *p, AVPacket *pkt) {
 static void *decode_video(void *arg) {
     Player *p = arg;
     SoftwareVideo *sv = &p->soft_video;
-    AVFrame *frame = av_frame_alloc();
     int generation = 0;
     int64_t last_published_ms = 0, last_pts_ns = NO_PTS;
     bool reported_bad_frame = false;
     AVRational frame_rate = p->video->avg_frame_rate;
     int64_t frame_duration_ns = frame_rate.num > 0 && frame_rate.den > 0 ? (int64_t)frame_rate.den * NS_PER_SEC / frame_rate.num : 41708333;
-    while (!p->stop && frame) {
+    while (!p->stop) {
         pthread_mutex_lock(&p->lock);
         while (!p->stop && sv->packet_count == 0) pthread_cond_wait(&sv->packets_changed, &p->lock);
         if (p->stop) {
@@ -1634,26 +1634,26 @@ static void *decode_video(void *arg) {
         bool flush = sv->generation != generation;
         generation = sv->generation;
         pthread_mutex_unlock(&p->lock);
-        if (flush) avcodec_flush_buffers(sv->decoder);
-        avcodec_send_packet(sv->decoder, pkt); /* NULL: the end, the decoder gives up its last pictures */
+        if (flush) video_decoder_flush(sv->decoder);
+        video_decoder_send(sv->decoder, pkt); /* NULL: the end, the decoder gives up its last pictures */
         bool end_of_file = !pkt;
         av_packet_free(&pkt);
-        while (avcodec_receive_frame(sv->decoder, frame) == 0) {
-            int64_t pts_ns = to_ns(frame->best_effort_timestamp, p->video->time_base);
+        VideoPicture picture;
+        while (video_decoder_next(sv->decoder, &picture, &p->stop)) {
+            int64_t pts_ns = to_ns(picture.timestamp, p->video->time_base);
             if (pts_ns == NO_PTS && last_pts_ns != NO_PTS) pts_ns = last_pts_ns + frame_duration_ns;
             if (pts_ns != NO_PTS) last_pts_ns = pts_ns;
             /* a stream can change size or format part-way: only what fits the frames is converted */
-            if (!convertible_format(frame->format) || frame->width < sv->frames.width || frame->height < sv->frames.height) {
+            if (picture.format == VIDEO_PICTURE_OTHER || picture.width < sv->frames.width || picture.height < sv->frames.height) {
                 if (!reported_bad_frame) {
-                    LOGI(TAG, "skipping %dx%d %s pictures (playing %dx%d)", frame->width, frame->height,
-                         av_get_pix_fmt_name(frame->format), sv->frames.width, sv->frames.height);
+                    LOGI(TAG, "skipping %dx%d pictures not in 4:2:0 or smaller (playing %dx%d)", picture.width,
+                         picture.height, sv->frames.width, sv->frames.height);
                     reported_bad_frame = true;
                 }
                 video_frames_count_dropped(&sv->frames);
-                av_frame_unref(frame);
+                video_decoder_skip(sv->decoder);
                 continue;
             }
-            bool ten_bit = frame->format == AV_PIX_FMT_YUV420P10LE;
             /* Falling behind (a scene too busy to decode in time): see LATE_PICTURE_NS. From the first
                time on, pictures nothing refers to aren't deblocked (about 9% faster; errors can't spread
                from them). */
@@ -1662,23 +1662,27 @@ static void *decode_video(void *arg) {
             bool seeking = p->status.seeking;
             pthread_mutex_unlock(&p->lock);
             bool late = pts_ns != NO_PTS && clock_ns >= 0 && !seeking && pts_ns < clock_ns - LATE_PICTURE_NS;
-            if (late && sv->decoder->skip_loop_filter != AVDISCARD_NONREF) {
-                sv->decoder->skip_loop_filter = AVDISCARD_NONREF;
+            bool skip_loop_filter = video_decoder_skips_loop_filter(sv->decoder) || late;
+            if (late && !video_decoder_skips_loop_filter(sv->decoder))
                 LOGI(TAG, "decoding falls behind: deblocking only pictures others refer to");
-            }
             int64_t behind_ns = pts_ns != NO_PTS && clock_ns >= 0 && !seeking ? clock_ns - pts_ns : 0;
-            if (late && sv->decoder->skip_frame != AVDISCARD_NONREF) sv->decoder->skip_frame = AVDISCARD_NONREF;
-            else if (behind_ns <= 0 && sv->decoder->skip_frame != AVDISCARD_DEFAULT) sv->decoder->skip_frame = AVDISCARD_DEFAULT;
+            bool skip_frames = late || (video_decoder_skips_frames(sv->decoder) && behind_ns > 0);
+            video_decoder_discard(sv->decoder, skip_loop_filter, skip_frames);
             if (late && mono_ms() - last_published_ms < LATE_PICTURE_INTERVAL_MS) {
                 video_frames_count_dropped(&sv->frames);
-                av_frame_unref(frame);
+                video_decoder_skip(sv->decoder);
                 continue;
             }
             VideoFrame *slot = video_frames_acquire(&sv->frames, &p->stop);
-            if (slot) {
-                const uint8_t *planes[3] = {frame->data[0], frame->data[1], frame->data[2]};
-                const int strides[3] = {frame->linesize[0], frame->linesize[1], frame->linesize[2]};
-                video_frame_convert(planes, strides, ten_bit, sv->frames.width, sv->frames.height, slot->luma, slot->chroma);
+            if (!slot) {
+                video_decoder_skip(sv->decoder);
+                continue;
+            }
+            if (!video_decoder_take(sv->decoder, slot)) {
+                video_frames_release(&sv->frames, slot);
+                continue;
+            }
+            {
                 pthread_mutex_lock(&p->lock);
                 if (sv->generation == generation) {
                     /* a seek after this was decoded makes it stale */
@@ -1698,7 +1702,18 @@ static void *decode_video(void *arg) {
                 if (slot) video_frames_release(&sv->frames, slot);
                 notify(p);
             }
-            av_frame_unref(frame);
+        }
+        if (video_decoder_take_lost(sv->decoder)) {
+            /* decoding moved into this process mid-stream: it needs a keyframe, so playback seeks to
+               where it is (the main loop carries it out) */
+            int64_t position = player_position_pts_ns(p);
+            pthread_mutex_lock(&p->lock);
+            if (!p->seek_pending) {
+                p->seek_target_ns = position >= 0 ? position - p->start_pts_ns : 0;
+                p->seek_pending = 1;
+            }
+            pthread_mutex_unlock(&p->lock);
+            notify(p);
         }
         if (end_of_file) {
             pthread_mutex_lock(&p->lock);
@@ -1706,7 +1721,6 @@ static void *decode_video(void *arg) {
             pthread_mutex_unlock(&p->lock);
         }
     }
-    av_frame_free(&frame);
     return NULL;
 }
 
@@ -1782,17 +1796,32 @@ static void advance_software_clock(Player *p, bool paused, int64_t queued_ns) {
     }
 }
 
+/* outplay-vdec next to the executable, unless OUTPLAY_VIDEO_HELPER names another ("none": decode in
+   this process). NULL when there is none. */
+static char *video_helper_path(void) {
+    const char *chosen = getenv("OUTPLAY_VIDEO_HELPER");
+    if (chosen) return strcmp(chosen, "none") == 0 ? NULL : strdup(chosen);
+    char executable[1024];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof executable - 1);
+    if (length <= 0) return NULL;
+    executable[length] = '\0';
+    char *slash = strrchr(executable, '/');
+    if (!slash) return NULL;
+    *slash = '\0';
+    char *path = str_printf("%s/outplay-vdec", executable);
+    if (access(path, X_OK) != 0) {
+        free(path);
+        return NULL;
+    }
+    return path;
+}
+
 static bool open_software_video(Player *p) {
     SoftwareVideo *sv = &p->soft_video;
-    const AVCodecParameters *par = p->video->codecpar;
-    const AVCodec *codec = avcodec_find_decoder(par->codec_id);
-    sv->decoder = codec ? avcodec_alloc_context3(codec) : NULL;
-    if (!sv->decoder || avcodec_parameters_to_context(sv->decoder, par) < 0) return false;
-    sv->decoder->thread_count = SOFTWARE_VIDEO_THREADS;
-    sv->decoder->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-    if (avcodec_open2(sv->decoder, codec, NULL) < 0) return false;
-    sv->frames_ready = video_frames_init(&sv->frames, par->width, par->height);
-    if (!sv->frames_ready) return false;
+    char *helper = video_helper_path();
+    sv->decoder = video_decoder_open(p->video->codecpar, p->video->time_base, SOFTWARE_VIDEO_THREADS, helper, &sv->frames);
+    free(helper);
+    if (!sv->decoder) return false;
     pthread_cond_init(&sv->packets_changed, NULL);
     sv->thread_started = pthread_create(&sv->thread, NULL, decode_video, p) == 0;
     if (!sv->thread_started) pthread_cond_destroy(&sv->packets_changed);
@@ -1817,6 +1846,7 @@ static void close_software_video(Player *p) {
     pthread_mutex_unlock(&p->lock);
     if (sv->device) SDL_CloseAudioDevice(sv->device), sv->device = 0;
     /* the frames stay until player_close: the UI may still be drawing one */
+    video_decoder_stop(sv->decoder);
 }
 
 static SDL_AudioDeviceID open_sound_device(Player *p) {
@@ -1960,12 +1990,12 @@ static void *play_software_video(Player *p) {
 }
 
 bool player_video_frame_due(Player *p) {
-    if (!p || !p->soft_video.frames_ready) return false;
+    if (!p || !p->soft_video.decoder) return false;
     return video_frames_due(&p->soft_video.frames, player_position_pts_ns(p));
 }
 
 bool player_video_frame(Player *p, const uint8_t **luma, const uint8_t **chroma, int *width, int *height, bool *is_new) {
-    if (!p || !p->soft_video.frames_ready) return false;
+    if (!p || !p->soft_video.decoder) return false;
     const VideoFrame *frame = video_frames_pick(&p->soft_video.frames, player_position_pts_ns(p), is_new);
     if (!frame) return false;
     *luma = frame->luma, *chroma = frame->chroma;
@@ -2410,8 +2440,7 @@ static void free_player(Player *p) {
     av_packet_free(&p->packet);
     av_packet_free(&p->filtered);
     media_close(&p->format);
-    if (p->soft_video.decoder) avcodec_free_context(&p->soft_video.decoder);
-    if (p->soft_video.frames_ready) video_frames_destroy(&p->soft_video.frames);
+    video_decoder_close(p->soft_video.decoder);
     subtitle_queue_destroy(&p->subtitles);
     for (int i = 0; i < p->sidecar_count; i++) subtitle_list_free(p->sidecars[i].items);
     pthread_mutex_destroy(&p->lock);

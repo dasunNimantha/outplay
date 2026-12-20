@@ -79,7 +79,8 @@ def play(harness, folder, path, case, **env):
     run_env = dict(os.environ, SDL_AUDIODRIVER=os.environ.get('SDL_AUDIODRIVER', 'dummy'), FAKE_PIPELINE_PAYLOAD=payload_path, FAKE_PIPELINE_AUDIO=audio_path,
                    FAKE_MEDIA_SERVER_DURATION_MS=str(CLIP_SECONDS * 1000), **{k: str(v) for k, v in env.items()})
     result = subprocess.run([harness, path], env=run_env, capture_output=True, text=True, timeout=90)
-    report = {'output': result.stdout, 'lines': result.stdout.splitlines(), 'payload': None, 'audio': b'', 'pts': []}
+    report = {'output': result.stdout, 'lines': result.stdout.splitlines(), 'log': result.stderr, 'payload': None,
+              'audio': b'', 'pts': []}
     for line in report['lines']:
         if line.startswith('state '):
             report['state'] = int(line.split()[1].rstrip(','))
@@ -89,6 +90,7 @@ def play(harness, folder, path, case, **env):
             report['video'] = line[len('video: '):]
         elif line.startswith('software video: '):
             report['pictures'] = int(line.split()[2])
+            report['last_picture'] = line.split()[-1]
         elif line.startswith('audio tracks '):
             report['audio_tracks'] = int(line.split()[-1])
         elif line.startswith('clock '):
@@ -253,6 +255,24 @@ def main():
             clock = report.get('clocks', {}).get('after start')
             check(case, landed_near(clock, 1500), f'starts at the resume point: {clock}')
             check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+
+            # The decoder helper (outplay-vdec, next to the harness) and FFmpeg in this process give the
+            # same pictures; without the helper, or when it dies part-way, playback goes on.
+            case, through_helper = run('hi10p.mkv', 'software video through the helper')
+            check(case, 'decoding in the decoder helper' in through_helper['log'], 'the helper decodes')
+            case, report = run('hi10p.mkv', 'software video in this process', OUTPLAY_VIDEO_HELPER='none')
+            check(case, 'decoding in this process' in report['log'], 'decodes in this process')
+            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+            check(case, report.get('last_picture') == through_helper.get('last_picture'),
+                  f"the same last picture as the helper's ({report.get('last_picture')}, {through_helper.get('last_picture')})")
+            case, report = run('hi10p.mkv', 'software video helper missing', OUTPLAY_VIDEO_HELPER=os.path.join(folder, 'no-such-helper'))
+            check(case, 'decoding in this process' in report['log'], 'decodes in this process')
+            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+            case, report = run('hi10p.mkv', 'software video helper dies', OUTPLAY_VDEC_DIE_AFTER=40)
+            check(case, 'killed by signal' in report['log'], 'the helper died part-way')
+            check(case, report.get('state') == STATE_ENDED, f"plays on to the end (state {report.get('state')})")
+            check(case, report.get('pictures', 0) >= pictures_in_clip * 0.9, f"shows the pictures ({report.get('pictures')})")
+            check(case, report.get('last_picture') == through_helper.get('last_picture'), 'the same last picture')
 
             case, report = run('hi10p.mkv', 'software video seek', HARNESS_SEEK_TO_MS=2000)
             clock = report.get('clocks', {}).get('after seek')

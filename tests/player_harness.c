@@ -3,6 +3,7 @@
  * HARNESS_START_MS starts part-way (a resume point). HARNESS_SEEK_TO_MS seeks there once it plays.
  * It prints the player's clock after the start and the seek (next to the fake's real position on the
  * media server route), and takes software-decoded pictures as they fall due, as the UI does. */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -15,6 +16,13 @@
 #define SETTLE_MS 600 /* lets a few time reports in before the clock is compared */
 
 static void wake(void) {}
+
+/* FNV-1a, to compare pictures decoded two ways */
+static uint32_t checksum(const uint8_t *bytes, size_t length, uint32_t hash) {
+    if (!hash) hash = 2166136261u;
+    for (size_t i = 0; i < length; i++) hash = (hash ^ bytes[i]) * 16777619u;
+    return hash;
+}
 
 static int64_t env_ms(const char *name) {
     const char *value = getenv(name);
@@ -37,6 +45,7 @@ int main(int argc, char **argv) {
     Player *player = player_open(argv[1], &options, "harness", "window", wake);
     PlayerStatus status;
     int playing_ms = 0, pictures_shown = 0;
+    uint32_t last_picture_checksum = 0;
     bool seeked = false;
     for (int tick = 0; tick < 60000 / TICK_MS; tick++) { /* at most a minute */
         player_status(player, &status);
@@ -45,7 +54,10 @@ int main(int argc, char **argv) {
             const uint8_t *luma, *chroma;
             int width, height;
             bool is_new;
-            if (player_video_frame(player, &luma, &chroma, &width, &height, &is_new) && is_new) pictures_shown++;
+            if (player_video_frame(player, &luma, &chroma, &width, &height, &is_new) && is_new) {
+                pictures_shown++;
+                last_picture_checksum = checksum(luma, (size_t)width * height, checksum(chroma, (size_t)width * height / 2, 0));
+            }
         }
         if (status.state == PLAYER_PLAYING) {
             playing_ms += TICK_MS;
@@ -60,7 +72,7 @@ int main(int argc, char **argv) {
     }
     printf("state %d, audio: %s, reencoded %d\n", status.state, status.audio_desc, status.audio_reencoded);
     printf("video: %s\n", status.video_format);
-    if (status.software_video) printf("software video: %d pictures shown\n", pictures_shown);
+    if (status.software_video) printf("software video: %d pictures shown, the last %08x\n", pictures_shown, last_picture_checksum);
     if (status.state == PLAYER_FAILED) printf("error: %s\n", status.error);
     printf("audio tracks %d\n", status.audio_track_count);
     for (int i = 0; i < status.subtitle_track_count; i++)

@@ -43,9 +43,10 @@ jobs:
       - name: LG's packager
         run: npm install -g "@webos-tools/cli@$ARES_CLI_VERSION"
 
-      - name: Bundled libraries (FFmpeg, libsmb2, libnfs)
+      - name: Bundled libraries (FFmpeg, the video decoder helper, libsmb2, libnfs)
         run: |
           tools/build-ffmpeg.sh
+          tools/build-vdec.sh
           tools/build-deps.sh tv
           tools/build-deps.sh host
 

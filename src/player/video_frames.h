@@ -4,6 +4,7 @@
  * whose time has come by the player's clock. */
 #include <pthread.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* a third of a second at 24 fps, to ride out pictures that take longer to decode */
@@ -24,9 +25,15 @@ typedef struct {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     long shown, dropped;
+    uint8_t *memory; /* the frames, one after another */
+    bool owns_memory;
 } VideoFrameQueue;
 
-bool video_frames_init(VideoFrameQueue *q, int width, int height);
+/* One frame of NV12 at this size (rounded down to even). */
+size_t video_frame_bytes(int width, int height);
+/* memory: VIDEO_FRAME_COUNT frames' worth the queue doesn't own (shared with the decoder helper), or
+   NULL to allocate its own. */
+bool video_frames_init(VideoFrameQueue *q, int width, int height, uint8_t *memory);
 void video_frames_destroy(VideoFrameQueue *q);
 
 /* A free frame to fill, or NULL once *stop is set. Waits while all are taken. */
