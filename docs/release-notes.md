@@ -2,11 +2,11 @@ Outplay is a media player for LG webOS TVs (webOS 5 and later): films and series
 video decoding, music, photos and PDFs, from USB drives, the TV's storage, DLNA servers (Plex,
 Jellyfin, MiniDLNA), SMB shares and NFS exports.
 
-**New in 0.7.9:** older videos play: DivX and XviD (MPEG-4), MPEG-1 and MPEG-2 (DVD rips, .mpg,
-.ts) and Motion JPEG, from USB drives, the TV's storage and mounted shares. Outplay hands these to
-the TV's own media player, which decodes them in hardware; seeking, resume and subtitle files work.
-Files with MP2 sound and "packed" DivX AVIs are still refused by the TV, with a message saying why.
-Also in 0.7.8: a video the TV can't show no longer leaves a black screen.
+**New in 0.8.0:** 10-bit H.264 (Hi10P, common for anime) plays. LG's video decoders can't decode it,
+so Outplay decodes it on the TV's CPU, up to 1080p, with sound, seeking, resume and subtitles. Typical
+anime encodes play at full frame rate; very high-bitrate video drops frames but stays in sync. Also
+in 0.7.9: DivX/XviD, MPEG-1/2 and Motion JPEG play from USB drives, the TV's storage and mounted
+shares, through the TV's own media player.
 
 **Install** `com.dasun.outplay_<version>_arm.ipk` (below):
 
