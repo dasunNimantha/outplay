@@ -87,6 +87,7 @@ typedef struct {
     pthread_cond_t packets_changed;
     int generation;       /* bumped by each seek: the decoder thread flushes */
     int64_t landed_pts_ns; /* the first picture after a seek (its keyframe); NO_PTS until decoded */
+    int64_t landed_ms;     /* when it was decoded */
     bool decoder_done;    /* every picture up to the end of the file is decoded */
     /* owned by the player thread, no lock */
     SDL_AudioDeviceID device;
@@ -1687,7 +1688,7 @@ static void *decode_video(void *arg) {
                 if (sv->generation == generation) {
                     /* a seek after this was decoded makes it stale */
                     if (pts_ns == NO_PTS) pts_ns = p->start_pts_ns; /* none yet: the first picture of the file */
-                    if (sv->landed_pts_ns == NO_PTS) sv->landed_pts_ns = pts_ns;
+                    if (sv->landed_pts_ns == NO_PTS) sv->landed_pts_ns = pts_ns, sv->landed_ms = mono_ms();
                     video_frames_publish(&sv->frames, slot, pts_ns);
                     last_published_ms = mono_ms();
                     p->status.buffered_pts_ns = pts_ns;
@@ -1907,6 +1908,11 @@ static void *play_software_video(Player *p) {
             bool reached = landed && video_frames_waiting(&sv->frames) >= VIDEO_FRAME_COUNT - 1;
             if (reached || decoder_done || mono_ms() - sv->held_since_ms > SOUND_HOLD_MAX_MS) {
                 sv->sound_held = false;
+                pthread_mutex_lock(&p->lock);
+                int64_t landed_ms = sv->landed_pts_ns != NO_PTS ? sv->landed_ms - sv->held_since_ms : -1;
+                pthread_mutex_unlock(&p->lock);
+                LOGI(TAG, "seek done: first picture after %lld ms, playing after %lld ms", (long long)landed_ms,
+                     (long long)(mono_ms() - sv->held_since_ms));
                 if (sv->device && !paused) SDL_PauseAudioDevice(sv->device, 0);
                 pthread_mutex_lock(&p->lock);
                 p->status.seeking = false;
