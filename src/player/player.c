@@ -37,6 +37,8 @@
 /* A seek has landed once a shown frame is this close to its target (the keyframe is before it). */
 #define SEEK_SETTLE_BEFORE_NS (15 * NS_PER_SEC)
 #define SEEK_SETTLE_AFTER_NS (5 * NS_PER_SEC)
+/* how long a media server time report can take to arrive */
+#define REPORT_DELAY_MAX_MS 1000
 
 static const AVRational NS_TIME_BASE = {1, (int)NS_PER_SEC};
 
@@ -131,6 +133,9 @@ struct Player {
     int64_t audio_floor_pts_ns;  /* drop audio before this (seek target) */
     int64_t pending_seek_check_ns; /* target of the last seek, until its first video packet */
     bool eos_pushed;
+    bool through_media_server; /* the TV opens and demuxes the file itself: nothing is fed */
+    int64_t media_server_report_base_ns; /* its time reports count from the last seek: its target */
+    int64_t media_server_seek_mono_ms;
     int64_t last_stats_ms;
     long long last_cpu_ticks;
     /* feed counters for the stats log */
@@ -220,6 +225,11 @@ static const char *format_name(enum AVCodecID codec) {
     case AV_CODEC_ID_OPUS: return "Opus";
     case AV_CODEC_ID_VORBIS: return "Vorbis";
     case AV_CODEC_ID_MP3: return "MP3";
+    case AV_CODEC_ID_MP2: return "MP2";
+    case AV_CODEC_ID_MPEG4: return "MPEG-4 (DivX/XviD)";
+    case AV_CODEC_ID_MPEG1VIDEO: return "MPEG-1";
+    case AV_CODEC_ID_MPEG2VIDEO: return "MPEG-2";
+    case AV_CODEC_ID_MJPEG: return "Motion JPEG";
     case AV_CODEC_ID_DVD_SUBTITLE: return "VobSub";
     case AV_CODEC_ID_HDMV_PGS_SUBTITLE: return "PGS";
     case AV_CODEC_ID_DVB_SUBTITLE: return "DVB";
@@ -284,7 +294,7 @@ static void log_stats(Player *p) {
 
 static void on_pipeline_event(int type, int64_t num, const char *str, void *user) {
     Player *p = user;
-    if (type != PIPELINE_EVENT_FRAMEREADY && p->events_logged < 60) {
+    if (type != PIPELINE_EVENT_FRAMEREADY && type != PIPELINE_EVENT_CURRENT_TIME && type != PIPELINE_EVENT_BUFFER_RANGE && p->events_logged < 60) {
         p->events_logged++;
         LOGI(TAG, "pipeline event 0x%x %lld %.200s", type, (long long)num, str ? str : "");
     }
@@ -308,7 +318,7 @@ static void on_pipeline_event(int type, int64_t num, const char *str, void *user
         /* Frames still in flight from before a seek are not the new position. */
         bool settles_seek = num >= p->seek_clock_target_ns - SEEK_SETTLE_BEFORE_NS &&
                             num <= p->seek_clock_target_ns + SEEK_SETTLE_AFTER_NS;
-        if (type == PIPELINE_EVENT_FRAMEREADY && (!p->status.seeking || settles_seek)) {
+        if (type == PIPELINE_EVENT_FRAMEREADY && !p->through_media_server && (!p->status.seeking || settles_seek)) {
             p->clock_frame_pts_ns = num;
             p->clock_frame_mono_ms = mono_ms();
             p->status.seeking = false;
@@ -322,8 +332,24 @@ static void on_pipeline_event(int type, int64_t num, const char *str, void *user
         pthread_mutex_unlock(&p->lock);
         notify(p);
         break;
+    case PIPELINE_EVENT_CURRENT_TIME:
+        if (!p->through_media_server) break;
+        pthread_mutex_lock(&p->lock);
+        /* one still on its way from before a seek counts from the old base */
+        bool after_seek = num <= mono_ms() - p->media_server_seek_mono_ms + REPORT_DELAY_MAX_MS;
+        if (!p->status.seeking || after_seek) {
+            int64_t shown_pts_ns = p->start_pts_ns + p->media_server_report_base_ns + num * 1000000;
+            p->clock_frame_pts_ns = shown_pts_ns;
+            p->clock_frame_mono_ms = mono_ms();
+            p->status.seeking = false;
+        }
+        pthread_mutex_unlock(&p->lock);
+        notify(p);
+        break;
     case PIPELINE_EVENT_ENDOFSTREAM:
         pthread_mutex_lock(&p->lock);
+        /* a seek to the very end gets no position report before this */
+        if (p->through_media_server) p->status.seeking = false;
         if (p->status.state == PLAYER_PLAYING) p->status.state = PLAYER_ENDED;
         pthread_mutex_unlock(&p->lock);
         notify(p);
@@ -641,7 +667,9 @@ static void describe_video(Player *p) {
         enum AVCodecID codec;
         const char *name;
     } VIDEO_FORMATS[] = {{AV_CODEC_ID_HEVC, "HEVC"}, {AV_CODEC_ID_H264, "H.264"}, {AV_CODEC_ID_VP9, "VP9"},
-                         {AV_CODEC_ID_AV1, "AV1"}, {AV_CODEC_ID_VP8, "VP8"}};
+                         {AV_CODEC_ID_AV1, "AV1"}, {AV_CODEC_ID_VP8, "VP8"},
+                         {AV_CODEC_ID_MPEG4, "MPEG-4"}, {AV_CODEC_ID_MPEG2VIDEO, "MPEG-2"},
+                         {AV_CODEC_ID_MPEG1VIDEO, "MPEG-1"}, {AV_CODEC_ID_MJPEG, "MJPEG"}};
     snprintf(s->video_format, sizeof s->video_format, "%s", avcodec_get_name(v->codec_id));
     for (size_t i = 0; i < ARRAY_LEN(VIDEO_FORMATS); i++)
         if (VIDEO_FORMATS[i].codec == v->codec_id) snprintf(s->video_format, sizeof s->video_format, "%s", VIDEO_FORMATS[i].name);
@@ -1212,6 +1240,29 @@ static void do_seek(Player *p) {
     if (duration > 0 && target > duration - NS_PER_SEC) target = duration - NS_PER_SEC;
     int64_t target_pts = p->start_pts_ns + target;
     LOGI(TAG, "seek to %lld ms", (long long)(target / 1000000));
+    if (p->through_media_server) {
+        subtitle_queue_reset(&p->subtitles);
+        queue_sidecar(p);
+        pthread_mutex_lock(&p->lock);
+        int64_t previous_base_ns = p->media_server_report_base_ns;
+        p->media_server_report_base_ns = target;
+        p->media_server_seek_mono_ms = mono_ms();
+        pthread_mutex_unlock(&p->lock);
+        pthread_mutex_lock(&p->pipeline_lock);
+        bool accepted = pipeline_seek_ms(p->pipeline, target / 1000000);
+        pthread_mutex_unlock(&p->pipeline_lock);
+        pthread_mutex_lock(&p->lock);
+        if (!accepted) {
+            LOGI(TAG, "seek refused");
+            p->media_server_report_base_ns = previous_base_ns;
+            p->status.seeking = false;
+        } else if (p->status.state == PLAYER_ENDED) {
+            p->status.state = PLAYER_PLAYING;
+        }
+        pthread_mutex_unlock(&p->lock);
+        notify(p);
+        return;
+    }
 
     int64_t target_us = av_rescale_q(target_pts, NS_TIME_BASE, AV_TIME_BASE_Q);
     if (av_seek_frame(p->format, -1, target_us, AVSEEK_FLAG_BACKWARD) < 0) LOGI(TAG, "seek failed");
@@ -1246,6 +1297,7 @@ static void handle_requests(Player *p) {
     pthread_mutex_unlock(&p->lock);
     if (subtitle_request) {
         int track = subtitle_request > 0 ? subtitle_request - 1 : -1;
+        if (track >= p->status.subtitle_track_count) track = -1; /* the list shrank (media server route) */
         select_subtitle(p, track);
         /* Already-demuxed packets of the new track are behind us: a seek to the current position
            brings its current subtitle back. A subtitle file is queued whole, so it needs none. */
@@ -1494,6 +1546,116 @@ static void *play_music(Player *p) {
     return NULL;
 }
 
+/* ---- older formats, played by the TV's media server from the file */
+
+#define FIRST_POSITION_TIMEOUT_MS 3000
+
+static AVStream *first_stream(AVFormatContext *fmt, enum AVMediaType type) {
+    for (unsigned i = 0; i < fmt->nb_streams; i++)
+        if (fmt->streams[i]->codecpar->codec_type == type) return fmt->streams[i];
+    return NULL;
+}
+
+/* The media server plays the file's first audio track and shows none of its subtitles, so only that
+   track and the subtitle files beside it are offered. */
+static void offer_media_server_tracks(Player *p) {
+    PlayerStatus *s = &p->status;
+    pthread_mutex_lock(&p->lock);
+    s->audio_track_count = 0;
+    s->audio_track_current = -1;
+    if (p->audio) {
+        add_track(s->audio_tracks, &s->audio_track_count, p->audio);
+        s->audio_track_current = 0;
+    }
+    int current_stream = s->subtitle_track_current >= 0 ? s->subtitle_tracks[s->subtitle_track_current].stream_index : -1;
+    int kept = 0, current = -1;
+    for (int i = 0; i < s->subtitle_track_count; i++) {
+        if (s->subtitle_tracks[i].stream_index < SIDECAR_STREAM_BASE) continue;
+        if (s->subtitle_tracks[i].stream_index == current_stream) current = kept;
+        s->subtitle_tracks[kept++] = s->subtitle_tracks[i];
+    }
+    s->subtitle_track_count = kept;
+    /* the default was a track in the file: the first subtitle file stands in, as choose_streams would pick */
+    if (current < 0 && current_stream >= 0)
+        for (int i = 0; current < 0 && i < kept; i++)
+            if (!strstr(s->subtitle_tracks[i].label, "forced")) current = i;
+    pthread_mutex_unlock(&p->lock);
+    select_subtitle(p, current);
+}
+
+static void *play_through_media_server(Player *p) {
+    p->audio = first_stream(p->format, AVMEDIA_TYPE_AUDIO);
+    if (p->audio && media_server_refuses_audio(p->audio->codecpar->codec_id))
+        return fail(p, "The TV can't play %s video with %s sound", format_name(p->video->codecpar->codec_id),
+                    format_name(p->audio->codecpar->codec_id)), NULL;
+    p->through_media_server = true;
+    offer_media_server_tracks(p);
+    p->start_pts_ns = p->format->start_time != AV_NOPTS_VALUE ? p->format->start_time * 1000 : 0;
+    describe_streams(p);
+    pthread_mutex_lock(&p->lock);
+    p->status.opened_ms = mono_ms() - p->t0_ms;
+    pthread_mutex_unlock(&p->lock);
+    notify(p);
+
+    char *uri = file_uri(p->url);
+    char *payload = build_file_load_payload(uri, p->app_id, p->window_id);
+    free(uri);
+    LOGI(TAG, "load through the media server: %s", payload);
+    p->pipeline = pipeline_create();
+    pthread_mutex_lock(&p->pipeline_lock);
+    bool ok = pipeline_load(p->pipeline, payload, on_pipeline_event, p);
+    pthread_mutex_unlock(&p->pipeline_lock);
+    free(payload);
+    if (!ok || !wait_loaded(p)) {
+        if (!p->stop) fail(p, "The TV's player couldn't open this %s file", format_name(p->video->codecpar->codec_id));
+        return NULL;
+    }
+    pthread_mutex_lock(&p->pipeline_lock);
+    pipeline_play(p->pipeline);
+    pthread_mutex_unlock(&p->pipeline_lock);
+    bool reported = false;
+    if (p->options.start_ms > 0) {
+        /* a seek before play is ignored: it goes in once the first position report says it plays */
+        int64_t give_up_ms = mono_ms() + FIRST_POSITION_TIMEOUT_MS;
+        while (!reported && !p->stop && mono_ms() < give_up_ms) {
+            pthread_mutex_lock(&p->lock);
+            reported = p->clock_frame_mono_ms != 0;
+            pthread_mutex_unlock(&p->lock);
+            if (!reported) sleep_ms(50);
+        }
+        if (!reported) LOGI(TAG, "no position report: starting from the beginning");
+    }
+    if (reported && !p->stop) {
+        pthread_mutex_lock(&p->lock);
+        p->seek_target_ns = p->options.start_ms * 1000000;
+        p->seek_clock_target_ns = p->start_pts_ns + p->seek_target_ns;
+        p->status.seeking = true;
+        p->seek_pending = 1;
+        pthread_mutex_unlock(&p->lock);
+        do_seek(p);
+    }
+    /* The picture's arrival (first_frame_seen, which clears the UI to show the video) comes from the
+       video info event: this route sends no FRAMEREADY. */
+    if (p->paused) {
+        pthread_mutex_lock(&p->pipeline_lock);
+        pipeline_pause(p->pipeline);
+        pthread_mutex_unlock(&p->pipeline_lock);
+    }
+    LOGI(TAG, "media server loaded after %lld ms", (long long)(mono_ms() - p->t0_ms));
+    pthread_mutex_lock(&p->lock);
+    p->loaded_mono_ms = mono_ms();
+    p->status.state = PLAYER_PLAYING;
+    pthread_mutex_unlock(&p->lock);
+    notify(p);
+    p->seeks_allowed = 1;
+    while (!p->stop && p->status.state != PLAYER_FAILED) {
+        handle_requests(p);
+        watch_first_picture(p);
+        wait_for_request(p, 500);
+    }
+    return NULL;
+}
+
 static void *player_main(void *arg) {
     Player *p = arg;
     if (!open_input(p)) return NULL;
@@ -1503,7 +1665,10 @@ static void *player_main(void *arg) {
     choose_streams(p);
     if (!p->video && p->audio) return play_music(p);
     if (!p->video) return fail(p, "This file has no video or sound"), NULL;
-    if (!hw_video_codec_name(p->video->codecpar->codec_id))
+    enum AVCodecID video_codec = p->video->codecpar->codec_id;
+    if (!hw_video_codec_name(video_codec) && media_server_video_codec(video_codec) && p->url[0] == '/')
+        return play_through_media_server(p);
+    if (!hw_video_codec_name(video_codec))
         return fail(p, "%s video isn't supported yet", avcodec_get_name(p->video->codecpar->codec_id)), NULL;
     if (!open_annexb_filter(p)) return fail(p, "Couldn't prepare the video stream"), NULL;
     if (p->audio) {

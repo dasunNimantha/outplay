@@ -27,6 +27,17 @@ typedef struct {
 /* malloc'd JSON for StarfishMediaAPIs::Load in BUFFERSTREAM mode. */
 char *build_load_payload(const LoadParams *params);
 
+/* Older formats the pipeline gives no picture when fed as BUFFERSTREAM (MPEG-4 Part 2 such as DivX
+ * and XviD, MPEG-1/2, MJPEG), which the TV's media server plays from a file, demuxing and decoding
+ * them itself. */
+bool media_server_video_codec(enum AVCodecID codec);
+/* Its decoders stall on these (MP2 sound): the load never completes. */
+bool media_server_refuses_audio(enum AVCodecID codec);
+/* "file://" URI of an absolute path, percent-encoded. malloc'd. */
+char *file_uri(const char *path);
+/* malloc'd JSON for StarfishMediaAPIs::Load of a file the media server opens itself. */
+char *build_file_load_payload(const char *uri, const char *app_id, const char *window_id);
+
 /* Core sample rate from an AAC AudioSpecificConfig (HE-AAC streams report the doubled output rate
  * in codecpar; the pipeline wants the core rate). 0 when it can't be read. */
 int aac_config_sample_rate(const uint8_t *config, int size);

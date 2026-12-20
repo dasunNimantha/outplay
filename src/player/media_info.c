@@ -117,6 +117,40 @@ static void append_audio_info(Buf *out, const LoadParams *p) {
     }
 }
 
+bool media_server_video_codec(enum AVCodecID codec) {
+    switch (codec) {
+    case AV_CODEC_ID_MPEG4:
+    case AV_CODEC_ID_MPEG1VIDEO:
+    case AV_CODEC_ID_MPEG2VIDEO:
+    case AV_CODEC_ID_MJPEG: return true;
+    default: return false;
+    }
+}
+
+bool media_server_refuses_audio(enum AVCodecID codec) { return codec == AV_CODEC_ID_MP2; }
+
+char *file_uri(const char *path) {
+    static const char HEX[] = "0123456789ABCDEF";
+    Buf out = {0};
+    buf_puts(&out, "file://");
+    for (const unsigned char *c = (const unsigned char *)path; *c; c++) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr("/-._~", *c)) {
+            char plain[2] = {(char)*c, 0};
+            buf_puts(&out, plain);
+        } else {
+            char escaped[4] = {'%', HEX[*c >> 4], HEX[*c & 15], 0};
+            buf_puts(&out, escaped);
+        }
+    }
+    return buf_cstr(&out);
+}
+
+char *build_file_load_payload(const char *uri, const char *app_id, const char *window_id) {
+    Buf out = {0};
+    buf_printf(&out, "{\"args\":[\"%s\",{\"option\":{\"appId\":\"%s\",\"windowId\":\"%s\"}}]}", uri, app_id, window_id);
+    return buf_cstr(&out);
+}
+
 char *build_load_payload(const LoadParams *p) {
     Buf out = {0};
     buf_printf(&out,

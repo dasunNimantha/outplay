@@ -96,6 +96,21 @@ static void test_payload_aac_and_opus(void) {
     free(payload);
 }
 
+static void test_media_server_route(void) {
+    CHECK(media_server_video_codec(AV_CODEC_ID_MPEG4));
+    CHECK(media_server_video_codec(AV_CODEC_ID_MPEG2VIDEO));
+    CHECK(!media_server_video_codec(AV_CODEC_ID_H264));
+    CHECK(media_server_refuses_audio(AV_CODEC_ID_MP2));
+    CHECK(!media_server_refuses_audio(AV_CODEC_ID_MP3));
+    char *uri = file_uri("/tmp/usb/sda1/Old films/Ça va (1999) #2.avi");
+    CHECK(strcmp(uri, "file:///tmp/usb/sda1/Old%20films/%C3%87a%20va%20%281999%29%20%232.avi") == 0);
+    char *payload = build_file_load_payload(uri, "com.dasun.outplay", "_Window_Id_3");
+    CHECK(strcmp(payload, "{\"args\":[\"file:///tmp/usb/sda1/Old%20films/%C3%87a%20va%20%281999%29%20%232.avi\","
+                          "{\"option\":{\"appId\":\"com.dasun.outplay\",\"windowId\":\"_Window_Id_3\"}}]}") == 0);
+    free(payload);
+    free(uri);
+}
+
 static void test_palette_to_rgba(void) {
     const uint32_t palette[2] = {0x00000000, 0xFF102030};
     uint8_t rgba[2 * 2 * 4];
@@ -158,6 +173,7 @@ int main(void) {
     test_payload_hardware_audio();
     test_payload_pcm_and_silent();
     test_payload_aac_and_opus();
+    test_media_server_route();
     test_palette_to_rgba();
     test_ass_to_plain();
     test_subtitle_queue();
