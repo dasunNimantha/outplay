@@ -28,7 +28,7 @@
 #include "motion.h"
 #include "source_form.h"
 #include "settings.h"
-#include "settings_screen.h"
+#include "settings_list.h"
 #include "theme.h"
 
 #define TAG "browser"
@@ -43,10 +43,10 @@
 #define MAX_SHARES 32
 /* visible_cards: the "add a network source" card */
 #define ADD_CARD (-1)
-/* Settings shows one card per section; the cards list holds them as SECTION_CARD(section). */
-#define SECTION_CARD(section) (-2 - (section))
-#define IS_SECTION_CARD(card) ((card) <= -2)
-#define SECTION_OF_CARD(card) ((SettingsSection)(-2 - (card)))
+/* Settings' theme chooser shows one card per theme; the cards list holds them as THEME_CARD(index). */
+#define THEME_CARD(index) (-2 - (index))
+#define IS_THEME_CARD(card) ((card) <= -2)
+#define THEME_OF_CARD(card) (-2 - (card))
 
 /* ---- layout (virtual 1920x1080) */
 
@@ -76,7 +76,7 @@ static const char *const VIEW_KEYS[VIEW_COUNT] = {"grid", "compact", "list"};
 
 typedef enum { PLACE_HOME, PLACE_FOLDER, PLACE_UPNP } PlaceKind;
 typedef enum { RAIL_ALL, RAIL_DRIVES, RAIL_NETWORK, RAIL_RECENT, RAIL_SETTINGS, RAIL_COUNT } RailItem;
-typedef enum { ZONE_RAIL, ZONE_CARDS, ZONE_RECENT } Zone;
+typedef enum { ZONE_RAIL, ZONE_CARDS, ZONE_RECENT, ZONE_SETTINGS } Zone; /* ZONE_SETTINGS: the Settings list */
 
 typedef struct {
     PlaceKind kind;
@@ -151,6 +151,7 @@ static struct {
     /* home */
     EntryList sources, recent;
     RailItem rail;
+    bool theme_chooser; /* Settings shows the theme cards instead of its list */
     Zone zone;
     int card_focus, recent_focus;
     Motion card_zoom[MAX_ITEMS], recent_zoom[RECENT_MAX], rail_highlight, home_scroll;
@@ -690,7 +691,7 @@ static int visible_cards(int *out) {
     if (g.rail == RAIL_RECENT) return 0;
     int count = 0;
     if (g.rail == RAIL_SETTINGS) {
-        for (int i = 0; i < SETTINGS_SECTION_COUNT && count < MAX_ITEMS; i++) out[count++] = SECTION_CARD(i);
+        for (int i = 0; g.theme_chooser && i < theme_count() && count < MAX_ITEMS; i++) out[count++] = THEME_CARD(i);
         return count;
     }
     for (int i = 0; i < g.sources.count && count < MAX_ITEMS; i++) {
@@ -712,6 +713,7 @@ static void clamp_home_focus(void) {
     int card_count = visible_cards(cards), recent_count = visible_recent();
     g.card_focus = card_count ? CLAMP(g.card_focus, 0, card_count - 1) : 0;
     g.recent_focus = recent_count ? CLAMP(g.recent_focus, 0, recent_count - 1) : 0;
+    if (g.zone == ZONE_SETTINGS && g.rail != RAIL_SETTINGS) g.zone = ZONE_RAIL;
     if (g.zone == ZONE_CARDS && !card_count) g.zone = recent_count ? ZONE_RECENT : ZONE_RAIL;
     if (g.zone == ZONE_RECENT && !recent_count) g.zone = card_count ? ZONE_CARDS : ZONE_RAIL;
 }
@@ -998,7 +1000,7 @@ static void open_form(int source_index) {
 }
 
 static void edit_card(int card) {
-    if (IS_SECTION_CARD(card)) return;
+    if (IS_THEME_CARD(card)) return;
     if (card == ADD_CARD) {
         open_form(-1);
         return;
@@ -1009,8 +1011,9 @@ static void edit_card(int card) {
 }
 
 static BrowserAction open_card(int card, BrowserChoice *choice) {
-    if (IS_SECTION_CARD(card)) {
-        settings_screen_open(SECTION_OF_CARD(card));
+    if (IS_THEME_CARD(card)) {
+        theme_use(THEME_OF_CARD(card));
+        save_prefs();
         g.dirty = true;
         return BROWSER_NOTHING;
     }
@@ -1178,6 +1181,19 @@ static void form_action(FormAction action) {
 
 static void form_key(const KeyPress *kp) { form_action(source_form_key(kp)); }
 
+/* Settings → Theme: the theme cards, the one in use focused. */
+static void open_theme_chooser(void) {
+    g.theme_chooser = true;
+    g.zone = ZONE_CARDS;
+    g.card_focus = theme_index();
+}
+
+static void close_theme_chooser(void) {
+    g.theme_chooser = false;
+    g.zone = ZONE_SETTINGS;
+    settings_list_focus_theme();
+}
+
 static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     g.rail_hover = -1; /* the remote took over from the pointer */
     int cards[MAX_ITEMS];
@@ -1188,6 +1204,10 @@ static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     g.dirty = true;
     if (kp->key == K_BACK || kp->key == K_EXIT) {
         if (kp->repeat) return BROWSER_NOTHING;
+        if (g.zone == ZONE_CARDS && g.theme_chooser && kp->key == K_BACK) { /* the chooser goes back to the list */
+            close_theme_chooser();
+            return BROWSER_NOTHING;
+        }
         if (g.zone != ZONE_RAIL && kp->key == K_BACK) { /* Back first returns to the rail, then quits */
             g.zone = ZONE_RAIL;
             return BROWSER_NOTHING;
@@ -1196,8 +1216,20 @@ static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     }
     switch (g.zone) {
     case ZONE_RAIL:
-        if (dy) g.rail = (RailItem)CLAMP((int)g.rail + dy, 0, RAIL_COUNT - 1), g.card_focus = 0, g.recent_focus = 0;
-        if ((dx > 0 || kp->key == K_OK) && (card_count || recent_count)) g.zone = card_count ? ZONE_CARDS : ZONE_RECENT;
+        if (dy) {
+            g.rail = (RailItem)CLAMP((int)g.rail + dy, 0, RAIL_COUNT - 1), g.card_focus = 0, g.recent_focus = 0;
+            g.theme_chooser = false;
+            if (g.rail == RAIL_SETTINGS) settings_list_reset();
+        }
+        if ((dx > 0 || kp->key == K_OK) && g.rail == RAIL_SETTINGS && !g.theme_chooser) g.zone = ZONE_SETTINGS;
+        else if ((dx > 0 || kp->key == K_OK) && (card_count || recent_count)) g.zone = card_count ? ZONE_CARDS : ZONE_RECENT;
+        break;
+    case ZONE_SETTINGS:
+        switch (settings_list_key(kp)) {
+        case SETTINGS_LIST_LEAVE: g.zone = ZONE_RAIL; break;
+        case SETTINGS_LIST_OPEN_THEMES: open_theme_chooser(); break;
+        default: break;
+        }
         break;
     case ZONE_CARDS:
         if (kp->key == K_OK && !kp->repeat && choice) return open_card(cards[g.card_focus], choice);
@@ -1316,11 +1348,6 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
 }
 
 BrowserAction browser_key(const KeyPress *kp, BrowserChoice *choice) {
-    if (settings_screen_is_open()) {
-        settings_screen_key(kp);
-        g.dirty = true;
-        return BROWSER_NOTHING;
-    }
     if (source_form_is_open()) {
         form_key(kp);
         return BROWSER_NOTHING;
@@ -1384,11 +1411,6 @@ static void view_button_rect(const Place *place, float *x, float *w) {
 }
 
 BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choice) {
-    if (settings_screen_is_open()) {
-        settings_screen_pointer(x, y, click);
-        g.dirty = true;
-        return BROWSER_NOTHING;
-    }
     if (source_form_is_open()) {
         form_action(source_form_pointer(x, y, click));
         return BROWSER_NOTHING;
@@ -1402,13 +1424,23 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
             }
             if (hovered != g.rail_hover) g.rail_hover = hovered, g.dirty = true;
             if (click && hovered >= 0) {
-                if (g.rail != (RailItem)hovered) g.card_focus = 0, g.recent_focus = 0;
+                if (g.rail != (RailItem)hovered) {
+                    g.card_focus = 0, g.recent_focus = 0, g.theme_chooser = false;
+                    if ((RailItem)hovered == RAIL_SETTINGS) settings_list_reset();
+                }
                 g.rail = (RailItem)hovered, g.zone = ZONE_RAIL, g.dirty = true;
                 clamp_home_focus();
             }
             return BROWSER_NOTHING;
         }
         if (g.rail_hover >= 0) g.rail_hover = -1, g.dirty = true;
+        if (g.rail == RAIL_SETTINGS && !g.theme_chooser) {
+            SettingsListAction action = settings_list_pointer(x, y, click);
+            if (click || action != SETTINGS_LIST_NOTHING) g.zone = ZONE_SETTINGS;
+            if (action == SETTINGS_LIST_OPEN_THEMES) open_theme_chooser();
+            g.dirty = true;
+            return BROWSER_NOTHING;
+        }
         int cards[MAX_ITEMS];
         int card_count = visible_cards(cards);
         float scroll = g.home_scroll.value;
@@ -1456,12 +1488,6 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
 /* The Magic Remote wheel: up/down through rows. */
 void browser_wheel(int steps) {
     if (source_form_is_open()) return;
-    if (settings_screen_is_open()) {
-        KeyPress kp = {.key = steps > 0 ? K_UP : K_DOWN};
-        for (int i = 0; i < abs(steps); i++) settings_screen_key(&kp);
-        g.dirty = true;
-        return;
-    }
     if (g.depth == 0) {
         KeyPress kp = {.key = steps > 0 ? K_UP : K_DOWN};
         for (int i = 0; i < abs(steps); i++) home_key(&kp, NULL);
@@ -1502,6 +1528,7 @@ static bool animate(float dt) {
         else if (focus_top - scroll < MAIN_TOP) scroll = focus_top - MAIN_TOP;
         motion_to(&g.home_scroll, MAX(0, scroll));
         moving |= motion_step(&g.home_scroll, dt, MOTION_SMOOTH);
+        if (g.rail == RAIL_SETTINGS && !g.theme_chooser) moving |= settings_list_animate(dt);
     } else {
         Place *place = current();
         float stride = item_h() + grid_gap();
@@ -1529,7 +1556,6 @@ static bool animate(float dt) {
         moving = true;
     }
     moving |= source_form_animate(dt);
-    moving |= settings_screen_animate(dt);
     if (g.toast_until_ms && mono_ms() > g.toast_until_ms) g.toast_until_ms = 0, moving = true;
     return moving;
 }
@@ -1802,19 +1828,23 @@ static void draw_theme_preview(const Theme *theme, float x, float y, float w, fl
     gfx_rrect(cards_x + 80, button_y + 9, (w - (cards_x - x) - 96) * 0.45f, 6, 3, theme->accent);
 }
 
-/* A section of Settings; Appearance shows the theme in use in miniature. */
-static void draw_section_card(SettingsSection section, float x, float y, float w, float zoom, bool focused) {
-    const float h = CARD_H, radius = 30;
+static void draw_theme_card(int index, float x, float y, float w, float zoom, bool focused) {
+    const Theme *theme = theme_at(index);
+    const float h = CARD_H, radius = 30, pad = 16, preview_h = 140;
+    bool in_use = index == theme_index();
     card_begin(x, y, w, h, radius, zoom, focused);
-    if (section == SETTINGS_APPEARANCE) {
-        draw_theme_preview(g_theme, x + w - 30 - 200, y + 24, 200, 110);
+    draw_theme_preview(theme, x + pad, y + pad, w - 2 * pad, preview_h);
+    if (in_use) {
+        float badge_x = x + w - pad - 50, badge_y = y + pad + 12;
+        gfx_rrect(badge_x, badge_y, 38, 38, 19, COLOR_ACCENT);
+        icon_draw(ICON_CHECK, badge_x + 19, badge_y + 19, 22, COLOR_ON_ACCENT);
     }
-    gfx_rrect(x + 30, y + 28, 72, 72, 22, focused ? g_theme->accent_tile : COLOR_ACCENT_SOFT);
-    icon_draw(settings_section_icon(section), x + 66, y + 64, 40, focused ? g_theme->on_accent_tile : g_theme->accent_light);
-    char summary[160];
-    settings_section_summary(section, summary, sizeof summary);
-    text_draw_fit(FONT_DISPLAY_SEMI, 32, x + 30, y + 140, w - 60, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, settings_section_title(section));
-    text_draw_fit(FONT_SEMIBOLD, 22, x + 30, y + 190, w - 60, 0, focused ? COLOR_ON_FOCUS_DIM : COLOR_FAINT, summary);
+    float text_y = y + pad + preview_h + 14, text_w = w - 2 * pad - 12;
+    const char *status = in_use ? "In use" : "";
+    float status_w = in_use ? text_width(FONT_SEMIBOLD, 22, status) + 12 : 0;
+    text_draw_fit(FONT_DISPLAY_SEMI, 28, x + pad + 6, text_y, text_w - status_w, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, theme->name);
+    if (in_use) text_draw(FONT_SEMIBOLD, 22, x + w - pad - 6 - status_w + 12, text_y + 5, focused ? COLOR_ON_FOCUS_DIM : COLOR_DIM, status);
+    text_draw_fit(FONT_SEMIBOLD, 20, x + pad + 6, text_y + 40, text_w, 0, focused ? COLOR_ON_FOCUS_DIM : COLOR_FAINT, theme->description);
     card_end();
 }
 
@@ -1913,7 +1943,7 @@ static void draw_home(void) {
             float x = MAIN_X + (i % CARD_COLUMNS) * (card_w() + CARD_GAP);
             float y = MAIN_TOP + (i / CARD_COLUMNS) * (CARD_H + CARD_GAP) - scroll;
             if (y > UI_H || y + CARD_H < 0) continue;
-            if (IS_SECTION_CARD(cards[i])) draw_section_card(SECTION_OF_CARD(cards[i]), x, y, card_w(), g.card_zoom[i].value, focused);
+            if (IS_THEME_CARD(cards[i])) draw_theme_card(THEME_OF_CARD(cards[i]), x, y, card_w(), g.card_zoom[i].value, focused);
             else if (cards[i] == ADD_CARD) draw_add_card(x, y, card_w(), g.card_zoom[i].value, focused);
             else draw_source_card(&g.sources.items[cards[i]], x, y, card_w(), g.card_zoom[i].value, focused);
         }
@@ -1929,6 +1959,9 @@ static void draw_home(void) {
                 if (y > UI_H || y + RECENT_H < 0) continue;
                 draw_recent_item(&g.recent.items[i], x, y, recent_w(), g.recent_zoom[i % RECENT_MAX].value, focused);
             }
+    } else if (g.rail == RAIL_SETTINGS && !g.theme_chooser) {
+        gfx_clip(0, 0, 0, 0);
+        settings_list_draw(MAIN_X, MAIN_TOP, main_w(), UI_H - 110, g.zone == ZONE_SETTINGS);
     } else if (!card_count) {
         const char *message = g.rail == RAIL_RECENT ? "Nothing played yet" : g.rail == RAIL_NETWORK ? "No media servers found" : "No drives";
         const char *hint = "Plug in a USB drive";
@@ -1939,7 +1972,9 @@ static void draw_home(void) {
     bool editable = false;
     for (int i = 0; i < card_count; i++) editable |= cards[i] >= 0 && g.sources.items[cards[i]].source_index >= 0;
     if (g.rail == RAIL_SETTINGS)
-        text_draw(FONT_SEMIBOLD, 23, MAIN_X, UI_H - 70, COLOR_FAINT, "OK to open a section. Changes are saved at once.");
+        text_draw(FONT_SEMIBOLD, 23, MAIN_X, UI_H - 70, COLOR_FAINT,
+                  g.theme_chooser ? "OK to use a theme    ·    Back: the other settings"
+                                  : "Left / Right: change    ·    OK on Theme: choose one    ·    Saved at once");
     if (g.rail == RAIL_NETWORK && editable) {
         gfx_rrect(MAIN_X, UI_H - 66, 22, 22, 11, HEX(0xE5484DFF));
         text_draw(FONT_SEMIBOLD, 23, MAIN_X + 36, UI_H - 70, COLOR_FAINT, "Red button: edit or remove a source you added");
@@ -2061,7 +2096,6 @@ void browser_draw(void) {
     if (g.depth == 0) draw_home();
     else draw_folder();
     source_form_draw();
-    settings_screen_draw();
     draw_toast();
 }
 
@@ -2080,10 +2114,10 @@ void browser_shutdown(void) {
     entry_list_free(&g.servers);
     g.form_serial++;
     source_form_close();
-    settings_screen_close();
     net_source_free(&g.form_candidate);
     sources_free(&g.net_sources);
     free(g.sources_path);
     free(g.drives_path);
     free(g.prefs_path);
+    settings_close();
 }

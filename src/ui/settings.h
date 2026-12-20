@@ -2,6 +2,7 @@
 /* What the viewer chose in Settings (and Quick settings), kept in prefs.json in the data folder. */
 #include <stdbool.h>
 
+#include "../player/player.h"
 #include "gfx.h"
 
 typedef enum { SUBTITLE_OUTLINE, SUBTITLE_SHADOW, SUBTITLE_BOX, SUBTITLE_BACKGROUND_COUNT } SubtitleBackground;
@@ -18,7 +19,7 @@ typedef struct {
     bool up_next;              /* the next file in the folder plays after a countdown */
 } Settings;
 
-#define SUBTITLES_OFF "off"
+#define SUBTITLES_OFF PLAYER_SUBTITLES_FORCED_ONLY /* the player still shows forced lines */
 #define SUBTITLE_SCALE_MIN 0.6f
 #define SUBTITLE_SCALE_MAX 2.0f
 #define SUBTITLE_SCALE_STEP 0.1f
@@ -26,6 +27,8 @@ typedef struct {
 /* Reads the file (missing or unreadable: the defaults). */
 void settings_load(const char *path);
 void settings_save(void);
+/* Forgets the file (at shutdown); the values stay readable. */
+void settings_close(void);
 /* The current settings, to read or change (then settings_save). */
 Settings *settings(void);
 

@@ -46,9 +46,10 @@ static void copy_string(const cJSON *root, const char *key, char *out, size_t si
     if (cJSON_IsString(item) && strlen(item->valuestring) < size) snprintf(out, size, "%s", item->valuestring);
 }
 
+/* Clamped, so a hand-edited 1e20 can't overflow the int it becomes. */
 static double read_number(const cJSON *root, const char *key, double fallback) {
     const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
-    return cJSON_IsNumber(item) ? item->valuedouble : fallback;
+    return cJSON_IsNumber(item) ? CLAMP(item->valuedouble, -1000.0, 1000.0) : fallback;
 }
 
 void settings_load(const char *path) {
@@ -96,6 +97,11 @@ void settings_save(void) {
     if (text) file_write_atomic(g_path, text, strlen(text));
     free(text);
     cJSON_Delete(root);
+}
+
+void settings_close(void) {
+    free(g_path);
+    g_path = NULL;
 }
 
 Settings *settings(void) {

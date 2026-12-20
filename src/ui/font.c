@@ -283,6 +283,33 @@ float text_draw_fit(FontFace f, float size, float x, float y, float max_w, int a
     return used + run(f, size, x + ox + used, y, c, ell, NULL, true);
 }
 
+int text_wrap_measure(FontFace f, float size, float max_w, int max_lines, const char *s, float *widest) {
+    /* the same greedy wrapping as text_draw_wrapped, measured without drawing */
+    int line = 0;
+    float widest_line = 0;
+    const char *p = s ? s : "";
+    while (*p && line < max_lines) {
+        const char *end = p, *last_fit = NULL;
+        float fit_w = 0;
+        for (;;) {
+            const char *q = end;
+            while (*q == ' ') q++;
+            while (*q && *q != ' ' && *q != '\n') q++;
+            float w = run(f, size, 0, 0, (Color){0}, p, q, false);
+            if (w > max_w && last_fit) break;
+            last_fit = q, fit_w = w;
+            end = q;
+            if (!*q || *q == '\n' || w > max_w) break;
+        }
+        widest_line = fmaxf(widest_line, fminf(fit_w, max_w));
+        p = last_fit;
+        while (*p == ' ' || *p == '\n') p++;
+        line++;
+    }
+    if (widest) *widest = widest_line;
+    return line;
+}
+
 float text_draw_wrapped(FontFace f, float size, float x, float y, float max_w, int max_lines, float gap, int align,
                         Color c, const char *s) {
     if (!s) return 0;

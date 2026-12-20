@@ -227,12 +227,9 @@ static void start_item(int index) {
     PlayerOptions options = {.start_ms = g.music ? 0 : resume_get(g.url), .audio_stream = PLAYER_TRACK_DEFAULT,
                              .subtitle_stream = PLAYER_TRACK_DEFAULT};
     resume_tracks(g.url, &options.audio_stream, &options.subtitle_stream);
-    /* a track picked for this file wins over Settings' languages */
+    /* a track picked for this file wins over Settings' languages (the player only uses them then) */
     const Settings *prefs = settings();
-    if (options.subtitle_stream == PLAYER_TRACK_DEFAULT && strcmp(prefs->subtitle_language, SUBTITLES_OFF) == 0)
-        options.subtitle_stream = PLAYER_TRACK_OFF;
-    else
-        snprintf(options.subtitle_language, sizeof options.subtitle_language, "%s", prefs->subtitle_language);
+    snprintf(options.subtitle_language, sizeof options.subtitle_language, "%s", prefs->subtitle_language);
     snprintf(options.audio_language, sizeof options.audio_language, "%s", prefs->audio_language);
     if (options.start_ms > 0) {
         char clock[32], toast[128];

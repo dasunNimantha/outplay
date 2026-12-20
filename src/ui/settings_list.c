@@ -1,4 +1,4 @@
-#include "settings_screen.h"
+#include "settings_list.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +10,7 @@
 #include "../core/util.h"
 #include "font.h"
 #include "gfx.h"
+#include "icons.h"
 #include "motion.h"
 #include "settings.h"
 #include "subtitle_draw.h"
@@ -30,37 +31,76 @@ typedef enum {
     ROW_SOURCE,
 } SettingsRow;
 
-#define MAX_ROWS 6
+/* The list from top to bottom: headings, the subtitle sample, and rows (the only items that take
+   focus). */
+typedef enum { ITEM_HEADING, ITEM_SAMPLE, ITEM_ROW } ItemKind;
 
 static const struct {
-    const char *title;
-    Icon icon;
-    SettingsRow rows[MAX_ROWS];
-    int row_count;
-} SECTIONS[SETTINGS_SECTION_COUNT] = {
-    [SETTINGS_APPEARANCE] = {"Appearance", ICON_PICTURE, {ROW_THEME}, 1},
-    [SETTINGS_SUBTITLES] = {"Subtitles", ICON_SUBTITLES,
-                            {ROW_SUBTITLE_COLOUR, ROW_SUBTITLE_SIZE, ROW_SUBTITLE_BACKGROUND, ROW_SUBTITLE_LANGUAGE}, 4},
-    [SETTINGS_PLAYBACK] = {"Playback", ICON_PLAY, {ROW_AUDIO_LANGUAGE, ROW_SEEK_STEP, ROW_UP_NEXT}, 3},
-    [SETTINGS_ABOUT] = {"About", ICON_DOCUMENT, {ROW_VERSION, ROW_DECODING, ROW_LICENCE, ROW_SOURCE}, 4},
+    ItemKind kind;
+    const char *heading;
+    SettingsRow row;
+} ITEMS[] = {
+    {ITEM_HEADING, "Appearance"},
+    {ITEM_ROW, NULL, ROW_THEME},
+    {ITEM_HEADING, "Subtitles"},
+    {ITEM_SAMPLE},
+    {ITEM_ROW, NULL, ROW_SUBTITLE_COLOUR},
+    {ITEM_ROW, NULL, ROW_SUBTITLE_SIZE},
+    {ITEM_ROW, NULL, ROW_SUBTITLE_BACKGROUND},
+    {ITEM_ROW, NULL, ROW_SUBTITLE_LANGUAGE},
+    {ITEM_HEADING, "Playback"},
+    {ITEM_ROW, NULL, ROW_AUDIO_LANGUAGE},
+    {ITEM_ROW, NULL, ROW_SEEK_STEP},
+    {ITEM_ROW, NULL, ROW_UP_NEXT},
+    {ITEM_HEADING, "About"},
+    {ITEM_ROW, NULL, ROW_VERSION},
+    {ITEM_ROW, NULL, ROW_DECODING},
+    {ITEM_ROW, NULL, ROW_LICENCE},
+    {ITEM_ROW, NULL, ROW_SOURCE},
 };
+#define ITEM_COUNT ((int)ARRAY_LEN(ITEMS))
+
+#define HEADING_H 76.0f
+#define SAMPLE_H 170.0f
+#define ROW_H 104.0f
 
 static struct {
-    bool open;
-    SettingsSection section;
-    int focus;
-    Motion appear;
+    int focus; /* index into ITEMS: always a row */
+    Motion scroll;
+    bool about_read;
     char version[32], decoding[96];
+    /* where the list was last drawn, for the pointer */
+    float x, top, width, bottom;
 } s;
 
-/* ---- sections */
+static float item_height(int index) {
+    return ITEMS[index].kind == ITEM_HEADING ? HEADING_H : ITEMS[index].kind == ITEM_SAMPLE ? SAMPLE_H + 16 : ROW_H;
+}
 
-const char *settings_section_title(SettingsSection section) { return SECTIONS[section].title; }
-Icon settings_section_icon(SettingsSection section) { return SECTIONS[section].icon; }
+static float item_offset(int index) {
+    float offset = 0;
+    for (int i = 0; i < index; i++) offset += item_height(i);
+    return offset;
+}
+
+static int first_row(void) {
+    for (int i = 0; i < ITEM_COUNT; i++)
+        if (ITEMS[i].kind == ITEM_ROW) return i;
+    return 0;
+}
+
+/* The next row from `from` in `direction`, or `from` at either end. */
+static int next_row(int from, int direction) {
+    for (int i = from + direction; i >= 0 && i < ITEM_COUNT; i += direction)
+        if (ITEMS[i].kind == ITEM_ROW) return i;
+    return from;
+}
+
+/* ---- values */
 
 static const char *subtitle_language_label(void) {
     const char *code = settings()->subtitle_language;
-    if (strcmp(code, SUBTITLES_OFF) == 0) return "Off unless I turn them on";
+    if (strcmp(code, SUBTITLES_OFF) == 0) return "Off (forced lines still show)";
     const char *name = settings_language_name(code);
     return name ? name : "The file's choice";
 }
@@ -68,19 +108,6 @@ static const char *subtitle_language_label(void) {
 static const char *audio_language_label(void) {
     const char *name = settings_language_name(settings()->audio_language);
     return name ? name : "The file's choice";
-}
-
-void settings_section_summary(SettingsSection section, char *out, size_t size) {
-    const Settings *v = settings();
-    switch (section) {
-    case SETTINGS_APPEARANCE: snprintf(out, size, "Theme: %s", g_theme->name); break;
-    case SETTINGS_SUBTITLES:
-        snprintf(out, size, "%s · %d%% · %s", settings_colour_name(v->subtitle_colour), (int)(v->subtitle_scale * 100 + 0.5f),
-                 settings_background_name(v->subtitle_background));
-        break;
-    case SETTINGS_PLAYBACK: snprintf(out, size, "Seek %d s · Up Next %s", v->seek_step_s, v->up_next ? "on" : "off"); break;
-    default: snprintf(out, size, "Version, video decoding, licences"); break;
-    }
 }
 
 /* ---- about */
@@ -120,10 +147,8 @@ static void read_about(void) {
 
 /* ---- rows */
 
-static int row_count(void) { return SECTIONS[s.section].row_count; }
-static SettingsRow row_at(int index) { return SECTIONS[s.section].rows[index]; }
-
-static bool row_adjustable(SettingsRow row) { return row < ROW_VERSION; }
+/* ←/→ change it in place; Theme opens the chooser instead. */
+static bool row_adjustable(SettingsRow row) { return row > ROW_THEME && row < ROW_VERSION; }
 
 static Icon row_icon(SettingsRow row) {
     switch (row) {
@@ -187,10 +212,6 @@ static void set_subtitle_language_position(int position) {
 static void adjust(SettingsRow row, int step) {
     Settings *v = settings();
     switch (row) {
-    case ROW_THEME:
-        theme_use(wrap(theme_index(), step, theme_count()));
-        snprintf(v->theme, sizeof v->theme, "%s", g_theme->id);
-        break;
     case ROW_SUBTITLE_COLOUR: v->subtitle_colour = wrap(v->subtitle_colour, step, settings_colour_count()); break;
     case ROW_SUBTITLE_SIZE:
         v->subtitle_scale = CLAMP(v->subtitle_scale + step * SUBTITLE_SCALE_STEP, SUBTITLE_SCALE_MIN, SUBTITLE_SCALE_MAX);
@@ -213,68 +234,72 @@ static void adjust(SettingsRow row, int step) {
     settings_save();
 }
 
-/* ---- open, keys */
+/* ---- keys, pointer */
 
-void settings_screen_open(SettingsSection section) {
-    s.open = true;
-    s.section = section;
-    s.focus = 0;
-    if (section == SETTINGS_ABOUT) read_about();
-    motion_snap(&s.appear, 0);
-    motion_to(&s.appear, 1);
+void settings_list_reset(void) {
+    s.focus = first_row();
+    motion_snap(&s.scroll, 0);
 }
 
-void settings_screen_close(void) { s.open = false; }
-bool settings_screen_is_open(void) { return s.open; }
+void settings_list_focus_theme(void) {
+    for (int i = 0; i < ITEM_COUNT; i++)
+        if (ITEMS[i].kind == ITEM_ROW && ITEMS[i].row == ROW_THEME) s.focus = i;
+}
 
-void settings_screen_key(const KeyPress *kp) {
-    if (!s.open) return;
+static SettingsListAction press(int direction) {
+    SettingsRow row = ITEMS[s.focus].row;
+    if (row == ROW_THEME) return direction > 0 ? SETTINGS_LIST_OPEN_THEMES : SETTINGS_LIST_LEAVE;
+    if (!row_adjustable(row)) return direction < 0 ? SETTINGS_LIST_LEAVE : SETTINGS_LIST_NOTHING;
+    adjust(row, direction);
+    return SETTINGS_LIST_NOTHING;
+}
+
+SettingsListAction settings_list_key(const KeyPress *kp) {
+    if (ITEMS[s.focus].kind != ITEM_ROW) s.focus = first_row();
     switch (kp->key) {
-    case K_UP: s.focus = MAX(0, s.focus - 1); break;
-    case K_DOWN: s.focus = MIN(row_count() - 1, s.focus + 1); break;
-    case K_LEFT: adjust(row_at(s.focus), -1); break;
-    case K_RIGHT:
-    case K_OK: adjust(row_at(s.focus), 1); break;
-    case K_BACK:
-    case K_EXIT: settings_screen_close(); break;
+    case K_UP: s.focus = next_row(s.focus, -1); break;
+    case K_DOWN: s.focus = next_row(s.focus, 1); break;
+    case K_LEFT: return press(-1);
+    case K_RIGHT: return press(1);
+    case K_OK: return kp->repeat ? SETTINGS_LIST_NOTHING : press(1);
     default: break;
     }
+    return SETTINGS_LIST_NOTHING;
 }
 
-bool settings_screen_animate(float dt) { return s.open && motion_step(&s.appear, dt, MOTION_SNAPPY); }
+SettingsListAction settings_list_pointer(float x, float y, bool click) {
+    if (x < s.x || x > s.x + s.width || y < s.top || y > s.bottom) return SETTINGS_LIST_NOTHING;
+    float offset = y - s.top + s.scroll.value;
+    for (int i = 0; i < ITEM_COUNT; i++) {
+        float item_top = item_offset(i);
+        if (offset < item_top || offset >= item_top + item_height(i)) continue;
+        if (ITEMS[i].kind != ITEM_ROW) return SETTINGS_LIST_NOTHING;
+        s.focus = i;
+        return click ? press(1) : SETTINGS_LIST_NOTHING;
+    }
+    return SETTINGS_LIST_NOTHING;
+}
+
+bool settings_list_animate(float dt) {
+    float visible = s.bottom - s.top;
+    if (visible <= 0) return false;
+    float focus_top = item_offset(s.focus), focus_bottom = focus_top + ROW_H;
+    /* a heading (and the sample) above the first row of a section stays in view with it */
+    for (int i = s.focus - 1; i >= 0 && ITEMS[i].kind != ITEM_ROW; i--) focus_top = item_offset(i);
+    float scroll = s.scroll.target;
+    if (focus_bottom - scroll > visible) scroll = focus_bottom - visible;
+    if (focus_top - scroll < 0) scroll = focus_top;
+    motion_to(&s.scroll, MAX(0, scroll));
+    return motion_step(&s.scroll, dt, MOTION_SMOOTH);
+}
 
 /* ---- drawing */
 
-#define PANEL_W 1100.0f
-#define PANEL_X ((UI_W - PANEL_W) / 2)
-#define HEADER_H 130.0f
-#define PREVIEW_H 220.0f
-#define ROW_H 112.0f
-
-static float preview_height(void) { return s.section == SETTINGS_SUBTITLES ? PREVIEW_H + 24 : 0; }
-static float panel_height(void) { return HEADER_H + preview_height() + row_count() * ROW_H + 40; }
-static float panel_top(void) { return (UI_H - panel_height()) / 2 + (1 - CLAMP(s.appear.value, 0, 1)) * 30; }
-static float rows_top(void) { return panel_top() + HEADER_H + preview_height(); }
-
-void settings_screen_pointer(float x, float y, bool click) {
-    if (!s.open) return;
-    if (x < PANEL_X || x > PANEL_X + PANEL_W) {
-        if (click) settings_screen_close();
-        return;
-    }
-    int row = (int)((y - rows_top()) / ROW_H);
-    if (y < rows_top() || row < 0 || row >= row_count()) return;
-    s.focus = row;
-    if (click) adjust(row_at(row), 1);
-}
-
 /* A frame of film behind a sample line, drawn the way the player draws subtitles. */
-static void draw_preview(float x, float y, float w) {
-    gfx_rrect_hgradient(x, y, w, PREVIEW_H, 24, HEX(0x3A4F6BFF), HEX(0xC9A27AFF));
-    gfx_gradient(x, y + PREVIEW_H * 0.45f, w, PREVIEW_H * 0.55f, HEX(0x00000000), HEX(0x00000066), true);
-    gfx_clip(x, y, w, PREVIEW_H);
-    subtitle_text_draw("This is how subtitles will look", x + 30, w - 60, y + PREVIEW_H - 26);
-    gfx_clip(0, 0, 0, 0);
+static void draw_sample(float x, float y, float w) {
+    gfx_rrect_hgradient(x, y, w, SAMPLE_H, 24, HEX(0x3A4F6BFF), HEX(0xC9A27AFF));
+    gfx_gradient(x, y + SAMPLE_H * 0.45f, w, SAMPLE_H * 0.55f, HEX(0x00000000), HEX(0x00000066), true);
+    subtitle_text_draw("Subtitles look like this", x + 30, w - 60, y + SAMPLE_H - 22);
 }
 
 static void draw_row(SettingsRow row, float x, float y, float w, bool focused) {
@@ -283,39 +308,51 @@ static void draw_row(SettingsRow row, float x, float y, float w, bool focused) {
     row_text(row, &title, value, sizeof value);
     if (focused) gfx_rrect(x, y, w, ROW_H - 12, 30, COLOR_FOCUS);
     Color text = focused ? COLOR_ON_FOCUS : COLOR_TEXT, sub = focused ? COLOR_ON_FOCUS_DIM : COLOR_FAINT;
-    float circle = 64, circle_x = x + 16, circle_y = y + (ROW_H - 12 - circle) / 2;
+    float circle = 60, circle_x = x + 18, circle_y = y + (ROW_H - 12 - circle) / 2;
     gfx_rrect(circle_x, circle_y, circle, circle, circle / 2, focused ? COLOR_ACCENT : HEX(0xFFFFFF1A));
-    icon_draw(row_icon(row), circle_x + circle / 2, circle_y + circle / 2, 30, focused ? COLOR_ON_ACCENT : COLOR_DIM);
-    float text_x = circle_x + circle + 24, arrows_w = row_adjustable(row) ? 80 : 0;
-    float text_w = x + w - text_x - 24 - arrows_w;
-    text_draw_fit(FONT_DISPLAY_SEMI, 28, text_x, y + 16, text_w, 0, text, title);
+    icon_draw(row_icon(row), circle_x + circle / 2, circle_y + circle / 2, 28, focused ? COLOR_ON_ACCENT : COLOR_DIM);
+    float text_x = circle_x + circle + 24, text_w = x + w - text_x - 110;
+    text_draw_fit(FONT_DISPLAY_SEMI, 28, text_x, y + 14, text_w, 0, text, title);
     float value_x = text_x;
     if (row == ROW_SUBTITLE_COLOUR) { /* a swatch of the colour */
-        gfx_rrect(value_x, y + 58, 26, 26, 13, settings_colour(settings()->subtitle_colour));
-        gfx_rrect_stroke(value_x, y + 58, 26, 26, 13, 1.5f, HEX(0x00000055));
+        gfx_rrect(value_x, y + 55, 26, 26, 13, settings_colour(settings()->subtitle_colour));
+        gfx_rrect_stroke(value_x, y + 55, 26, 26, 13, 1.5f, HEX(0x00000055));
         value_x += 38;
     }
-    text_draw_fit(FONT_SEMIBOLD, 22, value_x, y + 58, text_w - (value_x - text_x), 0, sub, value);
-    if (row_adjustable(row) && focused) { /* ‹ › says ←/→ change it */
-        icon_draw(ICON_BACK, x + w - 76, y + (ROW_H - 12) / 2, 24, sub);
-        icon_draw(ICON_FORWARD, x + w - 44, y + (ROW_H - 12) / 2, 24, sub);
+    text_draw_fit(FONT_SEMIBOLD, 22, value_x, y + 55, text_w - (value_x - text_x), 0, sub, value);
+    if (!focused) return;
+    float middle = y + (ROW_H - 12) / 2;
+    if (row_adjustable(row)) { /* ‹ › says ←/→ change it */
+        icon_draw(ICON_BACK, x + w - 76, middle, 24, sub);
+        icon_draw(ICON_FORWARD, x + w - 44, middle, 24, sub);
+    } else if (row == ROW_THEME) { /* › opens the chooser */
+        icon_draw(ICON_FORWARD, x + w - 44, middle, 24, sub);
     }
 }
 
-void settings_screen_draw(void) {
-    if (!s.open) return;
-    float alpha = CLAMP(s.appear.value, 0, 1), top = panel_top(), h = panel_height();
-    gfx_alpha(alpha);
-    gfx_rect(0, 0, UI_W, UI_H, g_theme->scrim);
-    gfx_shadow(PANEL_X, top + 20, PANEL_W, h, 40, 70, HEX(0x00000090));
-    gfx_frost_rrect(PANEL_X, top, PANEL_W, h, 40, g_theme->panel_top, g_theme->panel_bottom);
-    gfx_rrect_stroke(PANEL_X, top, PANEL_W, h, 40, 1.5f, HEX(0xFFFFFF14));
-    icon_draw(ICON_BACK, PANEL_X + 64, top + 70, 30, COLOR_DIM);
-    text_draw(FONT_DISPLAY, 40, PANEL_X + 100, top + 46, COLOR_TEXT, SECTIONS[s.section].title);
-    const char *hint = s.section == SETTINGS_ABOUT ? "Back: close" : "Left / Right: change    ·    Back: close";
-    text_draw(FONT_SEMIBOLD, 22, PANEL_X + PANEL_W - 48 - text_width(FONT_SEMIBOLD, 22, hint), top + 60, COLOR_FAINT, hint);
-    if (s.section == SETTINGS_SUBTITLES) draw_preview(PANEL_X + 40, top + HEADER_H, PANEL_W - 80);
-    float y = rows_top();
-    for (int i = 0; i < row_count(); i++, y += ROW_H) draw_row(row_at(i), PANEL_X + 24, y, PANEL_W - 48, i == s.focus);
-    gfx_alpha(1);
+void settings_list_draw(float x, float top, float width, float bottom, bool focused) {
+    if (!s.about_read) read_about(), s.about_read = true;
+    if (ITEMS[s.focus].kind != ITEM_ROW) s.focus = first_row();
+    s.x = x, s.top = top, s.width = width, s.bottom = bottom;
+    gfx_clip(x - 40, top - 10, width + 80, bottom - top + 10);
+    float y = top - s.scroll.value;
+    for (int i = 0; i < ITEM_COUNT; i++) {
+        float h = item_height(i);
+        if (y + h >= top - 20 && y <= bottom) {
+            if (ITEMS[i].kind == ITEM_HEADING) {
+                if (i > 0) gfx_rect(x, y + 10, width, 1.5f, HEX(0xFFFFFF1A));
+                text_draw(FONT_BOLD, 22, x + 4, y + 30, COLOR_ACCENT, ITEMS[i].heading);
+            } else if (ITEMS[i].kind == ITEM_SAMPLE) {
+                /* large sizes wrap and outgrow the strip: kept inside it (and the list) */
+                float clip_top = MAX(y, top - 10), clip_bottom = MIN(y + SAMPLE_H, bottom);
+                gfx_clip(x, clip_top, width, MAX(0, clip_bottom - clip_top));
+                draw_sample(x, y, width);
+                gfx_clip(x - 40, top - 10, width + 80, bottom - top + 10);
+            } else {
+                draw_row(ITEMS[i].row, x, y, width, focused && i == s.focus);
+            }
+        }
+        y += h;
+    }
+    gfx_clip(0, 0, 0, 0);
 }

@@ -53,12 +53,14 @@ typedef struct Player Player;
 
 #define PLAYER_TRACK_DEFAULT (-1)
 #define PLAYER_TRACK_OFF (-2)
+#define PLAYER_SUBTITLES_FORCED_ONLY "off"
 
 typedef struct {
     int64_t start_ms;    /* content time to start at (resume, or reopening for an audio switch) */
     int audio_stream;    /* stream index, or PLAYER_TRACK_DEFAULT */
     int subtitle_stream; /* stream index, PLAYER_TRACK_DEFAULT or PLAYER_TRACK_OFF */
-    /* With PLAYER_TRACK_DEFAULT: the track in this language (ISO 639-2) when the file has one. */
+    /* With PLAYER_TRACK_DEFAULT: the track in this language (ISO 639-2) when the file has one. For
+       subtitles, PLAYER_SUBTITLES_FORCED_ONLY shows only a forced track (lines in another language). */
     char audio_language[4], subtitle_language[4];
 } PlayerOptions;
 

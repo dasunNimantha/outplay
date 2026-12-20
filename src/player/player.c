@@ -10,6 +10,7 @@
 #include <libswresample/swresample.h>
 #include <pthread.h>
 #include <SDL2/SDL.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <strings.h>
 #include <stdarg.h>
@@ -614,10 +615,32 @@ static int track_of_stream(const PlayerTrack *tracks, int count, int stream_inde
     return -1;
 }
 
-/* Both forms of a code (fre, fra) name one language. */
+static const char *two_letter_language(const char *code);
+
+/* A stream's language tag in any form ("eng", "ENG", "en", both forms of "fre"/"fra") as the name it
+   shares with the others; an unknown tag as itself, in lower case. */
+static void tag_language_name(const char *tag, char *out, size_t size) {
+    char lower[16];
+    size_t length = 0;
+    for (; tag[length] && length < sizeof lower - 1; length++) lower[length] = (char)tolower((unsigned char)tag[length]);
+    lower[length] = 0;
+    const char *name = length == 2 ? two_letter_language(lower) : language_name(lower);
+    snprintf(out, size, "%s", name ? name : lower);
+}
+
 static bool same_language(const AVStream *st, const char *wanted) {
     const AVDictionaryEntry *tag = av_dict_get(st->metadata, "language", NULL, 0);
-    return tag && wanted[0] && strcmp(language_name(tag->value), language_name(wanted)) == 0;
+    if (!tag || !wanted[0]) return false;
+    char name[48];
+    tag_language_name(tag->value, name, sizeof name);
+    return strcmp(name, language_name(wanted)) == 0;
+}
+
+static bool is_forced_subtitle(const Player *p, int track) {
+    const PlayerTrack *subtitle = &p->status.subtitle_tracks[track];
+    return subtitle->stream_index < SIDECAR_STREAM_BASE
+               ? (p->format->streams[subtitle->stream_index]->disposition & AV_DISPOSITION_FORCED) != 0
+               : strstr(subtitle->label, "forced") != NULL;
 }
 
 /* A subtitle track in this language: a stream tagged with it, or a subtitle file whose label starts
@@ -632,9 +655,7 @@ static int subtitle_track_in(const Player *p, const char *wanted) {
                                                     : strncmp(s->subtitle_tracks[i].label, name, strlen(name)) == 0 &&
                                                           s->subtitle_tracks[i].label[strlen(name)] == ' ';
         if (!matches) continue;
-        bool is_forced = stream < SIDECAR_STREAM_BASE ? (p->format->streams[stream]->disposition & AV_DISPOSITION_FORCED) != 0
-                                                      : strstr(s->subtitle_tracks[i].label, "forced") != NULL;
-        if (!is_forced) return i;
+        if (!is_forced_subtitle(p, i)) return i;
         if (forced < 0) forced = i;
     }
     return forced;
@@ -680,7 +701,12 @@ static void choose_streams(Player *p) {
         if (s->subtitle_tracks[i].stream_index < SIDECAR_STREAM_BASE || !strstr(s->subtitle_tracks[i].label, "forced")) default_subtitle = i;
     if (default_subtitle < 0 && s->subtitle_track_count > 0) default_subtitle = 0;
     int requested_subtitle = p->options.subtitle_stream;
-    if (requested_subtitle == PLAYER_TRACK_DEFAULT && p->options.subtitle_language[0]) {
+    if (requested_subtitle == PLAYER_TRACK_DEFAULT && strcmp(p->options.subtitle_language, PLAYER_SUBTITLES_FORCED_ONLY) == 0) {
+        /* subtitles off, but lines in another language still need reading */
+        default_subtitle = -1;
+        for (int i = 0; default_subtitle < 0 && i < s->subtitle_track_count; i++)
+            if (is_forced_subtitle(p, i)) default_subtitle = i;
+    } else if (requested_subtitle == PLAYER_TRACK_DEFAULT && p->options.subtitle_language[0]) {
         int preferred = subtitle_track_in(p, p->options.subtitle_language);
         if (preferred >= 0) default_subtitle = preferred;
     }

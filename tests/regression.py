@@ -49,6 +49,11 @@ CLIPS = {
                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-c:s', 'srt', '-metadata:s:a:0', 'language=eng',
                        '-metadata:s:a:1', 'language=jpn', '-metadata:s:s:0', 'language=eng',
                        '-metadata:s:s:1', 'language=spa']),
+    # full subtitles and a forced track (foreign-language lines only)
+    'forced.mkv': (VIDEO + SOUND_48K + ['-i', 'embedded.srt', '-i', 'embedded.srt'],
+                   ['-map', '0:v', '-map', '1:a', '-map', '2:s', '-map', '3:s', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+                    '-c:a', 'aac', '-c:s', 'srt', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=eng',
+                    '-disposition:s:0', '0', '-disposition:s:1', 'forced']),
 }
 SUBTITLES = '1\n00:00:01,000 --> 00:00:02,000\nHello\n'
 
@@ -311,6 +316,11 @@ def main():
             case, report = run('languages.mkv', 'preferred languages the file lacks', HARNESS_AUDIO_LANGUAGE='kor', HARNESS_SUBTITLE_LANGUAGE='fre')
             check(case, 'English' in report.get('audio_playing', ''), f"the file's choice instead ({report.get('audio_playing')})")
             check(case, 'English' in (shown_subtitle(report) or ''), f"the file's choice instead ({shown_subtitle(report)})")
+
+        if 'forced.mkv' in made:
+            case, report = run('forced.mkv', 'subtitles off keeps forced lines', HARNESS_SUBTITLE_LANGUAGE='off')
+            shown = [line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line]
+            check(case, len(shown) == 1 and 'subtitle track 1' in shown[0], f'only the forced track shows ({shown})')
 
         if 'mpeg1-mp2.mpg' in made:
             case, report = run('mpeg1-mp2.mpg')

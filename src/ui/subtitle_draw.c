@@ -1,8 +1,5 @@
 #include "subtitle_draw.h"
 
-#include <stdlib.h>
-#include <string.h>
-
 #include "../core/util.h"
 #include "font.h"
 #include "gfx.h"
@@ -12,31 +9,18 @@
 #define SUBTITLE_LINE_GAP 6.0f
 #define SUBTITLE_MAX_LINES 4
 
-/* The widest of the text's lines, for the box behind them. */
-static float widest_line(const char *text, float size) {
-    float widest = 0;
-    char *copy = strdup(text);
-    for (char *line = copy, *next; line; line = next) {
-        next = strchr(line, '\n');
-        if (next) *next++ = 0;
-        widest = MAX(widest, text_width(FONT_SUBTITLE, size, line));
-    }
-    free(copy);
-    return widest;
-}
 
 void subtitle_text_draw(const char *text, float left, float width, float bottom) {
     const Settings *s = settings();
     const float size = SUBTITLE_BASE_SIZE * s->subtitle_scale;
-    int lines = 1;
-    for (const char *c = text; *c; c++) lines += *c == '\n';
-    lines = MIN(lines, SUBTITLE_MAX_LINES);
+    float widest = 0;
+    int lines = MAX(1, text_wrap_measure(FONT_SUBTITLE, size, width, SUBTITLE_MAX_LINES, text, &widest));
     float line_h = text_line_height(FONT_SUBTITLE, size) + SUBTITLE_LINE_GAP;
     float y = bottom - lines * line_h;
     Color colour = settings_colour(s->subtitle_colour);
     switch (s->subtitle_background) {
     case SUBTITLE_BOX: {
-        float pad = size * 0.35f, box_w = MIN(width, widest_line(text, size)) + 2 * pad;
+        float pad = size * 0.35f, box_w = widest + 2 * pad;
         gfx_rrect(left + (width - box_w) / 2, y - pad * 0.6f, box_w, lines * line_h + pad * 0.8f, size * 0.25f, HEX(0x000000B8));
         break;
     }

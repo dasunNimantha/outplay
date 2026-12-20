@@ -29,7 +29,7 @@ if(OUTPLAY_WEBOS)
     src/main.c src/app.c src/platform_webos.c src/tv_settings_webos.c src/usb_access_webos.c src/root_exec_webos.c src/net_share_webos.c src/capabilities_webos.c
     src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
     src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
-    src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_screen.c src/ui/subtitle_draw.c
+    src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_list.c src/ui/subtitle_draw.c
     src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c src/player/pipeline.cpp
     third_party/cJSON.c)
   target_compile_definitions(outplay PRIVATE OUTPLAY_WEBOS=1)
@@ -63,7 +63,7 @@ else()
       src/main.c src/app.c src/platform_desktop.c src/tv_settings_desktop.c src/usb_access_desktop.c src/net_share_desktop.c src/capabilities_desktop.c
       src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
       src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
-      src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_screen.c src/ui/subtitle_draw.c
+      src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_list.c src/ui/subtitle_draw.c
       src/player/subtitles.c src/player/spectrum.c tools/preview/preview_player.c
       third_party/cJSON.c)
     target_include_directories(outplay-preview PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)

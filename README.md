@@ -95,13 +95,14 @@ Outplay looks like webOS's Home Hub, so it feels built into the TV.
   connected USB drive with its name (vendor and model from `/sys/block`) and free space, an
   unplugged drive with when it was last seen (`drives.json`, kept for a day), an online or offline media server,
   TV storage. "Pick up where you left off" sits below.
-- **Settings:** four sections, each a panel of rows changed with ←/→ and saved at once in
-  `prefs.json` (`src/ui/settings.c`, `src/ui/settings_screen.c`):
-  - **Appearance:** six themes: Sky (the default deep blue), Graphite, Slate, Dusk, Aurora and
-    Ember, applied as you go. Text on accent buttons is white or near-black, whichever keeps it
-    readable on that accent (`src/ui/theme.c`).
+- **Settings:** one list from top to bottom, in four groups; ←/→ change a row in place and every
+  change is saved at once in `prefs.json` (`src/ui/settings.c`, `src/ui/settings_list.c`):
+  - **Appearance:** OK on Theme opens the theme cards: Sky (the default deep blue), Graphite,
+    Slate, Dusk, Aurora and Ember, each previewed in its own colours. Text on accent buttons is
+    white or near-black, whichever keeps it readable on that accent (`src/ui/theme.c`).
   - **Subtitles:** colour (six presets), size (also in Quick settings), background (outline,
-    shadow or a dark box) and a preferred language (or off unless turned on), with a live sample.
+    shadow or a dark box) and a preferred language (or off, which still shows a forced track's
+    lines), with a live sample.
     The look applies to text subtitles; picture subtitles (PGS, VobSub) keep their own.
   - **Playback:** a preferred audio language, the ←/→ skip (10, 30 or 60 s) and whether Up Next
     plays the next episode.

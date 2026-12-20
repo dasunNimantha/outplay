@@ -25,6 +25,9 @@ float text_width(FontFace f, float size, const char *s);
 /* Draws truncated with "…" to fit max_w. align: 0 left, 1 centre, 2 right (within max_w). */
 float text_draw_fit(FontFace f, float size, float x, float y, float max_w, int align, Color c, const char *s);
 float text_line_height(FontFace f, float size);
+/* How text_draw_wrapped would break the text: its line count (at most max_lines), and in *widest the
+   widest line's width (NULL: not wanted). */
+int text_wrap_measure(FontFace f, float size, float max_w, int max_lines, const char *s, float *widest);
 /* Wraps to max_w; draws at most max_lines lines. Returns height used. */
 float text_draw_wrapped(FontFace f, float size, float x, float y, float max_w, int max_lines, float line_gap, int align,
                         Color c, const char *s);
