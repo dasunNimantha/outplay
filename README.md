@@ -71,8 +71,10 @@ file / URL ─► FFmpeg demux (bundled FFmpeg 5.1) ─────────�
     for 10-bit H.264, which the arm32 code lacks. Outplay sends it the demuxed packets over a socket,
     and it writes 8-bit NV12 pictures into memory the two share.
   - On a 43UR7550 (four cores at 1.0 GHz), the helper decodes 1080p High 10 about 45% faster than
-    FFmpeg in Outplay's own process: 46 against 31 fps at 6–9 Mbit/s. Playing a film takes about
-    1.5 cores instead of 2.5, and about 20 MB less memory.
+    FFmpeg in Outplay's own process: 46 against 31 fps at 6–9 Mbit/s. Playing a 1080p film takes
+    about 1.4 cores instead of 2.3, with the same memory (about 125 MB). A busy opening that drops
+    about 70 pictures in 20 s in this process drops about 15 in the helper, and seeks play again
+    about 100 ms sooner.
   - TVs that can't run it (a 32-bit kernel) decode in Outplay's own process. If the helper dies
     part-way (the TV runs out of memory), decoding moves there and playback seeks back to where it
     was.
