@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 TC=${WEBOS_TOOLCHAIN:-$HOME/webos-toolchain/arm-webos-linux-gnueabi_sdk-buildroot}
 [ -e build-ffmpeg/install/lib/libavformat_outplay.so ] || tools/build-ffmpeg.sh
 [ -e build-deps/tv/lib/libsmb2.a ] || tools/build-deps.sh tv
-[ -e build-vdec/outplay-vdec ] || tools/build-vdec.sh
+tools/build-vdec.sh >/dev/null # recompiles the helper; FFmpeg only when its version changed
 cmake -B build-tv -S . -DOUTPLAY_WEBOS=ON -DCMAKE_TOOLCHAIN_FILE="$TC/share/buildroot/toolchainfile.cmake" >/dev/null
 cmake --build build-tv -j
 rm -rf build-tv/pkg && mkdir -p build-tv/pkg dist

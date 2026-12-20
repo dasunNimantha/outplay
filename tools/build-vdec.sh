@@ -30,21 +30,27 @@ if [[ ! -x $WORK/$TOOLCHAIN/bin/aarch64-linux-gcc ]]; then
 fi
 CROSS=$WORK/$TOOLCHAIN/bin/aarch64-linux-
 
-rm -rf "$WORK/ffmpeg" "$WORK/install"
-mkdir -p "$WORK/ffmpeg"
-tar -xf "$FFMPEG_TARBALL" -C "$WORK/ffmpeg" --strip-components=1
-cd "$WORK/ffmpeg"
-# LGPL only. Just the H.264 decoder: the packets come demuxed from Outplay.
-./configure \
-    --prefix="$WORK/install" \
-    --enable-cross-compile --target-os=linux --arch=aarch64 --cross-prefix="$CROSS" \
-    --enable-static --disable-shared --disable-programs --disable-doc --disable-debug \
-    --disable-everything --enable-decoder=h264 \
-    --disable-avdevice --disable-avformat --disable-avfilter --disable-swscale --disable-swresample \
-    --disable-network --disable-autodetect
-make -j"$(nproc)"
-make install
-cd ../..
+# FFmpeg is built once per version (minutes); the helper itself is compiled every time (seconds), so
+# it always matches Outplay's side of the protocol.
+STAMP=$WORK/install/ffmpeg-$FFMPEG_VERSION.built
+if [[ ! -f $STAMP ]]; then
+    rm -rf "$WORK/ffmpeg" "$WORK/install"
+    mkdir -p "$WORK/ffmpeg"
+    tar -xf "$FFMPEG_TARBALL" -C "$WORK/ffmpeg" --strip-components=1
+    cd "$WORK/ffmpeg"
+    # LGPL only. Just the H.264 decoder: the packets come demuxed from Outplay.
+    ./configure \
+        --prefix="$WORK/install" \
+        --enable-cross-compile --target-os=linux --arch=aarch64 --cross-prefix="$CROSS" \
+        --enable-static --disable-shared --disable-programs --disable-doc --disable-debug \
+        --disable-everything --enable-decoder=h264 \
+        --disable-avdevice --disable-avformat --disable-avfilter --disable-swscale --disable-swresample \
+        --disable-network --disable-autodetect
+    make -j"$(nproc)"
+    make install
+    cd ../..
+    touch "$STAMP"
+fi
 
 "${CROSS}gcc" -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -static -I"$WORK/install/include" \
     src/vdec/outplay_vdec.c src/player/video_frames.c \
