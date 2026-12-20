@@ -121,10 +121,11 @@ const VideoFrame *video_frames_pick(VideoFrameQueue *q, int64_t clock_ns, bool *
             VideoFrame *frame = &q->frames[i];
             if (i == chosen) continue;
             if (frame->state == VIDEO_FRAME_RETIRED) {
-                frame->state = VIDEO_FRAME_FREE;
+                if (++frame->retired_pictures >= VIDEO_FRAME_RETIRED_PICTURES) frame->state = VIDEO_FRAME_FREE;
             } else if (frame->state == VIDEO_FRAME_SHOWN) {
                 /* copied pictures are done with once uploaded */
                 frame->state = q->gpu_buffer_fd >= 0 ? VIDEO_FRAME_RETIRED : VIDEO_FRAME_FREE;
+                frame->retired_pictures = 0;
             } else if (frame->state == VIDEO_FRAME_READY && frame->pts_ns < q->frames[chosen].pts_ns) {
                 frame->state = VIDEO_FRAME_FREE; /* its time passed while an older one was on screen */
                 q->dropped++;

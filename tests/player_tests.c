@@ -239,7 +239,10 @@ static void test_video_frame_queue(void) {
     CHECK(previous->state == VIDEO_FRAME_RETIRED);
     video_frames_publish(&q, video_frames_acquire(&q, &stop), 1080);
     shown = video_frames_pick(&q, 1090, &is_new);
-    CHECK(is_new && previous->state == VIDEO_FRAME_FREE);
+    CHECK(is_new && previous->state == VIDEO_FRAME_RETIRED); /* one picture later: still kept */
+    video_frames_publish(&q, video_frames_acquire(&q, &stop), 1120);
+    shown = video_frames_pick(&q, 1130, &is_new);
+    CHECK(is_new && previous->state == VIDEO_FRAME_FREE); /* two: free */
     CHECK(video_frames_shown_buffer(&q, &fd, &luma_offset, &chroma_offset) && fd == 7);
     CHECK(luma_offset == (size_t)(shown->luma - q.memory) && chroma_offset == (size_t)(shown->chroma - q.memory));
     q.gpu_buffer_fd = -1;
