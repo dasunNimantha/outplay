@@ -30,7 +30,7 @@ if(OUTPLAY_WEBOS)
     src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
     src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
     src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c
-    src/player/player.c src/player/media_info.c src/player/subtitles.c src/player/spectrum.c src/player/pipeline.cpp
+    src/player/player.c src/player/media_info.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c src/player/pipeline.cpp
     third_party/cJSON.c)
   target_compile_definitions(outplay PRIVATE OUTPLAY_WEBOS=1)
   target_include_directories(outplay PRIVATE ${BUNDLED_FFMPEG}/include
@@ -77,14 +77,14 @@ else()
   pkg_check_modules(HARNESS IMPORTED_TARGET sdl2 libavformat libavcodec libavutil libswresample)
   if(HARNESS_FOUND)
     add_executable(player_harness tests/player_harness.c tests/fake_pipeline.c
-      src/player/player.c src/player/media_info.c src/player/subtitles.c src/player/spectrum.c
+      src/player/player.c src/player/media_info.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
       src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c third_party/cJSON.c)
     target_include_directories(player_harness PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(player_harness PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
       ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
   endif()
   enable_testing()
-  add_executable(player_tests tests/player_tests.c src/player/media_info.c src/player/subtitles.c src/player/spectrum.c src/core/util.c)
+  add_executable(player_tests tests/player_tests.c src/player/media_info.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c src/core/util.c)
   target_include_directories(player_tests PRIVATE ${FFMPEG_INCLUDE})
   target_link_libraries(player_tests PRIVATE pthread m)
   add_test(NAME player_tests COMMAND player_tests)

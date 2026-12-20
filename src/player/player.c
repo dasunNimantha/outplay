@@ -6,6 +6,7 @@
 #include <libavformat/avformat.h>
 #include <libavutil/audio_fifo.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
 #include <pthread.h>
 #include <SDL2/SDL.h>
@@ -25,6 +26,7 @@
 #include "media_info.h"
 #include "pipeline.h"
 #include "spectrum.h"
+#include "video_frames.h"
 
 #define TAG "player"
 #define NS_PER_SEC 1000000000LL
@@ -69,6 +71,30 @@ typedef struct {
     int64_t base_pts_ns;     /* of the first sample sent since opening or seeking; NO_PTS until then */
     int64_t encoded_samples; /* sent to the encoder since then: the next frame's pts, in samples */
 } SoftwareAudio;
+
+/* Video the TV's decoders can't play (10-bit H.264): decoded on a thread of its own and drawn by the
+   UI, timed by the sound played through SDL (as music is), or by the wall clock without sound. */
+#define VIDEO_PACKET_CAPACITY 256
+typedef struct {
+    AVCodecContext *decoder; /* set: this file plays this way */
+    VideoFrameQueue frames;
+    bool frames_ready;
+    pthread_t thread;
+    bool thread_started;
+    /* Under the player lock: the packets for the decoder thread (NULL is the end of the file). */
+    AVPacket *packets[VIDEO_PACKET_CAPACITY];
+    int packet_head, packet_count;
+    pthread_cond_t packets_changed;
+    int generation;       /* bumped by each seek: the decoder thread flushes */
+    int64_t landed_pts_ns; /* the first picture after a seek (its keyframe); NO_PTS until decoded */
+    bool decoder_done;    /* every picture up to the end of the file is decoded */
+    /* owned by the player thread, no lock */
+    SDL_AudioDeviceID device;
+    int64_t queued_end_ns;
+    bool sound_held;      /* after a seek, until the pictures from where it landed are ready */
+    int64_t held_since_ms;
+    int64_t wall_base_pts_ns, wall_base_ms; /* the clock without sound */
+} SoftwareVideo;
 
 struct Player {
     pthread_t thread;
@@ -133,6 +159,7 @@ struct Player {
     int64_t audio_floor_pts_ns;  /* drop audio before this (seek target) */
     int64_t pending_seek_check_ns; /* target of the last seek, until its first video packet */
     bool eos_pushed;
+    SoftwareVideo soft_video;
     bool through_media_server; /* the TV opens and demuxes the file itself: nothing is fed */
     int64_t media_server_report_base_ns; /* its time reports count from the last seek: its target */
     int64_t media_server_seek_mono_ms;
@@ -159,7 +186,6 @@ static void notify(Player *p) {
 }
 
 static void fail(Player *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-static const char *decoder_hint(const Player *p);
 static void fail(Player *p, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -356,8 +382,7 @@ static void on_pipeline_event(int type, int64_t num, const char *str, void *user
         break;
     case PIPELINE_EVENT_INT_ERROR:
     case PIPELINE_EVENT_STR_ERROR:
-        fail(p, "The TV's decoder reported error %lld%s%s%s", (long long)num, str && *str ? ": " : "", str ? str : "",
-             decoder_hint(p));
+        fail(p, "The TV's decoder reported error %lld%s%s", (long long)num, str && *str ? ": " : "", str ? str : "");
         break;
     default: break;
     }
@@ -733,20 +758,13 @@ static void wait_for_room(Player *p, int ms) {
     pthread_mutex_unlock(&p->lock);
 }
 
-/* What to add when the TV's decoder fails or stays silent on a format it is known not to play. */
-static const char *decoder_hint(const Player *p) {
-    if (p->video && p->video->codecpar->codec_id == AV_CODEC_ID_H264 && video_bit_depth(p->video->codecpar) >= 10)
-        return ". This is 10-bit H.264 (Hi10P), which LG TVs' video decoders can't play";
-    return "";
-}
-
 /* A decoder that neither shows a picture nor reports an error would leave a black screen for good. */
 static void watch_first_picture(Player *p) {
     pthread_mutex_lock(&p->lock);
     bool silent = p->loaded_mono_ms && !p->first_frame_seen && !p->paused && p->status.state == PLAYER_PLAYING &&
                   mono_ms() - p->loaded_mono_ms > FIRST_PICTURE_TIMEOUT_MS;
     pthread_mutex_unlock(&p->lock);
-    if (silent) fail(p, "The TV's decoder showed no picture for %s%s", p->status.video_desc, decoder_hint(p));
+    if (silent) fail(p, "The TV's decoder showed no picture for %s", p->status.video_desc);
 }
 
 static bool feed(Player *p, const void *data, size_t size, int64_t pts_ns, int es) {
@@ -1230,7 +1248,13 @@ static bool load_pipeline(Player *p, int64_t first_pts_ns) {
 
 /* ---- seeking */
 
+static void seek_software_video(Player *p);
+
 static void do_seek(Player *p) {
+    if (p->soft_video.decoder) {
+        seek_software_video(p);
+        return;
+    }
     pthread_mutex_lock(&p->lock);
     int64_t target = p->seek_target_ns;
     p->seek_pending = 0;
@@ -1301,7 +1325,7 @@ static void handle_requests(Player *p) {
         select_subtitle(p, track);
         /* Already-demuxed packets of the new track are behind us: a seek to the current position
            brings its current subtitle back. A subtitle file is queued whole, so it needs none. */
-        if (track >= 0 && p->sidecar_current < 0) {
+        if (track >= 0 && p->sidecar_current < 0 && !p->soft_video.decoder) {
             int64_t position = player_position_pts_ns(p);
             pthread_mutex_lock(&p->lock);
             if (!p->seek_pending && position >= 0) {
@@ -1453,7 +1477,7 @@ static void music_queue_packet(Player *p, SDL_AudioDeviceID device, AVPacket *pk
             if (samples > 0) {
                 SDL_QueueAudio(device, sa->pcm, (Uint32)(samples * sa->out_channels * 2));
                 int64_t start = pts != NO_PTS ? pts : *queued_end_ns;
-                music_analyse(p, (const int16_t *)sa->pcm, samples, start);
+                if (!p->soft_video.decoder) music_analyse(p, (const int16_t *)sa->pcm, samples, start);
                 *queued_end_ns = start + (int64_t)samples * NS_PER_SEC / sa->out_rate;
             }
         }
@@ -1544,6 +1568,409 @@ static void *play_music(Player *p) {
     }
     SDL_CloseAudioDevice(device);
     return NULL;
+}
+
+/* ---- video decoded here: 10-bit H.264, which LG's video decoders can't play */
+
+/* Up to 1080p: this CPU decodes 1080p High 10 at about 1.4x real time with three threads. */
+#define SOFTWARE_VIDEO_MAX_PIXELS (1920 * 1088)
+#define SOFTWARE_VIDEO_THREADS 3
+/* Packets read ahead for the decoder (about four seconds at 24 fps). */
+#define VIDEO_PACKETS_AHEAD 96
+/* This far behind the clock the decoder is falling behind, not just a moment late (the UI already
+   skips a picture once a newer one is due): pictures are skipped so it catches up, though one is still
+   shown this often (a scene too busy to decode in time moves slowly rather than freezing), and
+   pictures nothing refers to aren't decoded until it is back on time. */
+#define LATE_PICTURE_NS (200 * 1000000LL)
+#define LATE_PICTURE_INTERVAL_MS 250
+/* The sound waits this long at most for the first pictures after a seek. */
+#define SOUND_HOLD_MAX_MS 5000
+
+static bool convertible_format(int format) {
+    return format == AV_PIX_FMT_YUV420P10LE || format == AV_PIX_FMT_YUV420P || format == AV_PIX_FMT_YUVJ420P;
+}
+
+/* 4:2:0 only (the NV12 conversion); a header-only open may not know the pixel format yet. */
+static bool plays_in_software(const AVStream *video) {
+    const AVCodecParameters *par = video->codecpar;
+    return par->codec_id == AV_CODEC_ID_H264 && video_bit_depth(par) >= 10 &&
+           (par->format == AV_PIX_FMT_NONE || convertible_format(par->format));
+}
+
+static void video_packets_clear(Player *p) {
+    SoftwareVideo *sv = &p->soft_video;
+    for (int i = 0; i < sv->packet_count; i++) av_packet_free(&sv->packets[(sv->packet_head + i) % VIDEO_PACKET_CAPACITY]);
+    sv->packet_head = sv->packet_count = 0;
+}
+
+/* Called with the player lock held. */
+static bool video_packets_push(Player *p, AVPacket *pkt) {
+    SoftwareVideo *sv = &p->soft_video;
+    if (sv->packet_count == VIDEO_PACKET_CAPACITY) return false;
+    sv->packets[(sv->packet_head + sv->packet_count++) % VIDEO_PACKET_CAPACITY] = pkt;
+    pthread_cond_signal(&sv->packets_changed);
+    return true;
+}
+
+static void *decode_video(void *arg) {
+    Player *p = arg;
+    SoftwareVideo *sv = &p->soft_video;
+    AVFrame *frame = av_frame_alloc();
+    int generation = 0;
+    int64_t last_published_ms = 0, last_pts_ns = NO_PTS;
+    bool reported_bad_frame = false;
+    AVRational frame_rate = p->video->avg_frame_rate;
+    int64_t frame_duration_ns = frame_rate.num > 0 && frame_rate.den > 0 ? (int64_t)frame_rate.den * NS_PER_SEC / frame_rate.num : 41708333;
+    while (!p->stop && frame) {
+        pthread_mutex_lock(&p->lock);
+        while (!p->stop && sv->packet_count == 0) pthread_cond_wait(&sv->packets_changed, &p->lock);
+        if (p->stop) {
+            pthread_mutex_unlock(&p->lock);
+            break;
+        }
+        AVPacket *pkt = sv->packets[sv->packet_head];
+        sv->packet_head = (sv->packet_head + 1) % VIDEO_PACKET_CAPACITY;
+        sv->packet_count--;
+        bool flush = sv->generation != generation;
+        generation = sv->generation;
+        pthread_mutex_unlock(&p->lock);
+        if (flush) avcodec_flush_buffers(sv->decoder);
+        avcodec_send_packet(sv->decoder, pkt); /* NULL: the end, the decoder gives up its last pictures */
+        bool end_of_file = !pkt;
+        av_packet_free(&pkt);
+        while (avcodec_receive_frame(sv->decoder, frame) == 0) {
+            int64_t pts_ns = to_ns(frame->best_effort_timestamp, p->video->time_base);
+            if (pts_ns == NO_PTS && last_pts_ns != NO_PTS) pts_ns = last_pts_ns + frame_duration_ns;
+            if (pts_ns != NO_PTS) last_pts_ns = pts_ns;
+            /* a stream can change size or format part-way: only what fits the frames is converted */
+            if (!convertible_format(frame->format) || frame->width < sv->frames.width || frame->height < sv->frames.height) {
+                if (!reported_bad_frame) {
+                    LOGI(TAG, "skipping %dx%d %s pictures (playing %dx%d)", frame->width, frame->height,
+                         av_get_pix_fmt_name(frame->format), sv->frames.width, sv->frames.height);
+                    reported_bad_frame = true;
+                }
+                video_frames_count_dropped(&sv->frames);
+                av_frame_unref(frame);
+                continue;
+            }
+            bool ten_bit = frame->format == AV_PIX_FMT_YUV420P10LE;
+            /* Falling behind (a scene too busy to decode in time): see LATE_PICTURE_NS. From the first
+               time on, pictures nothing refers to aren't deblocked (about 9% faster; errors can't spread
+               from them). */
+            int64_t clock_ns = player_position_pts_ns(p);
+            pthread_mutex_lock(&p->lock);
+            bool seeking = p->status.seeking;
+            pthread_mutex_unlock(&p->lock);
+            bool late = pts_ns != NO_PTS && clock_ns >= 0 && !seeking && pts_ns < clock_ns - LATE_PICTURE_NS;
+            if (late && sv->decoder->skip_loop_filter != AVDISCARD_NONREF) {
+                sv->decoder->skip_loop_filter = AVDISCARD_NONREF;
+                LOGI(TAG, "decoding falls behind: deblocking only pictures others refer to");
+            }
+            int64_t behind_ns = pts_ns != NO_PTS && clock_ns >= 0 && !seeking ? clock_ns - pts_ns : 0;
+            if (late && sv->decoder->skip_frame != AVDISCARD_NONREF) sv->decoder->skip_frame = AVDISCARD_NONREF;
+            else if (behind_ns <= 0 && sv->decoder->skip_frame != AVDISCARD_DEFAULT) sv->decoder->skip_frame = AVDISCARD_DEFAULT;
+            if (late && mono_ms() - last_published_ms < LATE_PICTURE_INTERVAL_MS) {
+                video_frames_count_dropped(&sv->frames);
+                av_frame_unref(frame);
+                continue;
+            }
+            VideoFrame *slot = video_frames_acquire(&sv->frames, &p->stop);
+            if (slot) {
+                const uint8_t *planes[3] = {frame->data[0], frame->data[1], frame->data[2]};
+                const int strides[3] = {frame->linesize[0], frame->linesize[1], frame->linesize[2]};
+                video_frame_convert(planes, strides, ten_bit, sv->frames.width, sv->frames.height, slot->luma, slot->chroma);
+                pthread_mutex_lock(&p->lock);
+                if (sv->generation == generation) {
+                    /* a seek after this was decoded makes it stale */
+                    if (pts_ns == NO_PTS) pts_ns = p->start_pts_ns; /* none yet: the first picture of the file */
+                    if (sv->landed_pts_ns == NO_PTS) sv->landed_pts_ns = pts_ns;
+                    video_frames_publish(&sv->frames, slot, pts_ns);
+                    last_published_ms = mono_ms();
+                    p->status.buffered_pts_ns = pts_ns;
+                    if (!p->first_frame_seen) {
+                        p->first_frame_seen = true;
+                        p->status.first_frame_ms = mono_ms() - p->t0_ms;
+                        LOGI(TAG, "first picture after %lld ms", (long long)p->status.first_frame_ms);
+                    }
+                    slot = NULL;
+                }
+                pthread_mutex_unlock(&p->lock);
+                if (slot) video_frames_release(&sv->frames, slot);
+                notify(p);
+            }
+            av_frame_unref(frame);
+        }
+        if (end_of_file) {
+            pthread_mutex_lock(&p->lock);
+            if (sv->generation == generation) sv->decoder_done = true;
+            pthread_mutex_unlock(&p->lock);
+        }
+    }
+    av_frame_free(&frame);
+    return NULL;
+}
+
+/* The sound waits for the first pictures, so the two start together. */
+static void hold_sound(Player *p) {
+    SoftwareVideo *sv = &p->soft_video;
+    sv->sound_held = true;
+    sv->held_since_ms = mono_ms();
+    if (sv->device) SDL_PauseAudioDevice(sv->device, 1);
+}
+
+static void seek_software_video(Player *p) {
+    SoftwareVideo *sv = &p->soft_video;
+    pthread_mutex_lock(&p->lock);
+    int64_t target = p->seek_target_ns;
+    p->seek_pending = 0;
+    pthread_mutex_unlock(&p->lock);
+    int64_t duration = p->status.duration_ns;
+    if (target < 0) target = 0;
+    if (duration > 0 && target > duration - NS_PER_SEC) target = duration - NS_PER_SEC;
+    int64_t target_pts = p->start_pts_ns + target;
+    LOGI(TAG, "seek to %lld ms", (long long)(target / 1000000));
+    if (av_seek_frame(p->format, -1, av_rescale_q(target_pts, NS_TIME_BASE, AV_TIME_BASE_Q), AVSEEK_FLAG_BACKWARD) < 0)
+        LOGI(TAG, "seek failed");
+    if (p->format->pb) p->format->pb->error = 0;
+    if (p->soft_audio.decoder) avcodec_flush_buffers(p->soft_audio.decoder);
+    if (p->soft_audio.resampler) swr_init(p->soft_audio.resampler);
+    if (sv->device) SDL_ClearQueuedAudio(sv->device);
+    if (p->subtitle_decoder) avcodec_flush_buffers(p->subtitle_decoder);
+    subtitle_queue_reset(&p->subtitles);
+    queue_sidecar(p);
+    /* From the keyframe at or before the target: decoding up to the target from there would take
+       seconds (keyframes in these files are often ten seconds apart). */
+    pthread_mutex_lock(&p->lock);
+    video_packets_clear(p);
+    sv->generation++;
+    sv->landed_pts_ns = NO_PTS;
+    sv->decoder_done = false;
+    video_frames_drop_waiting(&sv->frames);
+    p->status.seeking = true;
+    if (p->status.state == PLAYER_ENDED) p->status.state = PLAYER_PLAYING;
+    pthread_mutex_unlock(&p->lock);
+    p->eos_pushed = false;
+    p->audio_floor_pts_ns = INT64_MIN; /* the sound from the keyframe on: the clock follows it */
+    sv->queued_end_ns = target_pts;
+    sv->wall_base_pts_ns = target_pts, sv->wall_base_ms = mono_ms();
+    music_set_clock(p, target_pts);
+    hold_sound(p);
+    notify(p);
+}
+
+/* The clock pictures are shown by: the sound being heard, or the wall clock without sound (and once
+   the sound has run out before the pictures). */
+static void advance_software_clock(Player *p, bool paused, int64_t queued_ns) {
+    SoftwareVideo *sv = &p->soft_video;
+    if (paused || sv->sound_held) {
+        if (sv->sound_held) {
+            pthread_mutex_lock(&p->lock);
+            int64_t landed = sv->landed_pts_ns;
+            pthread_mutex_unlock(&p->lock);
+            if (landed != NO_PTS) music_set_clock(p, landed);
+        }
+        sv->wall_base_pts_ns = player_position_pts_ns(p), sv->wall_base_ms = mono_ms();
+        return;
+    }
+    if (sv->device && queued_ns > 0) {
+        int64_t heard = sv->queued_end_ns - queued_ns, running = player_position_pts_ns(p);
+        if (running < 0 || llabs(running - heard) > MUSIC_DRIFT_NS) music_set_clock(p, heard);
+        else music_set_clock(p, running);
+        sv->wall_base_pts_ns = player_position_pts_ns(p), sv->wall_base_ms = mono_ms();
+    } else {
+        music_set_clock(p, sv->wall_base_pts_ns + (mono_ms() - sv->wall_base_ms) * 1000000);
+    }
+}
+
+static bool open_software_video(Player *p) {
+    SoftwareVideo *sv = &p->soft_video;
+    const AVCodecParameters *par = p->video->codecpar;
+    const AVCodec *codec = avcodec_find_decoder(par->codec_id);
+    sv->decoder = codec ? avcodec_alloc_context3(codec) : NULL;
+    if (!sv->decoder || avcodec_parameters_to_context(sv->decoder, par) < 0) return false;
+    sv->decoder->thread_count = SOFTWARE_VIDEO_THREADS;
+    sv->decoder->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    if (avcodec_open2(sv->decoder, codec, NULL) < 0) return false;
+    sv->frames_ready = video_frames_init(&sv->frames, par->width, par->height);
+    if (!sv->frames_ready) return false;
+    pthread_cond_init(&sv->packets_changed, NULL);
+    sv->thread_started = pthread_create(&sv->thread, NULL, decode_video, p) == 0;
+    if (!sv->thread_started) pthread_cond_destroy(&sv->packets_changed);
+    return sv->thread_started;
+}
+
+static void close_software_video(Player *p) {
+    SoftwareVideo *sv = &p->soft_video;
+    if (sv->thread_started) {
+        pthread_mutex_lock(&p->lock);
+        p->stop = 1;
+        pthread_cond_broadcast(&sv->packets_changed);
+        pthread_mutex_unlock(&p->lock);
+        pthread_join(sv->thread, NULL);
+        pthread_mutex_lock(&p->lock); /* player_close may be signalling it */
+        sv->thread_started = false;
+        pthread_mutex_unlock(&p->lock);
+        pthread_cond_destroy(&sv->packets_changed);
+    }
+    pthread_mutex_lock(&p->lock);
+    video_packets_clear(p);
+    pthread_mutex_unlock(&p->lock);
+    if (sv->device) SDL_CloseAudioDevice(sv->device), sv->device = 0;
+    /* the frames stay until player_close: the UI may still be drawing one */
+}
+
+static SDL_AudioDeviceID open_sound_device(Player *p) {
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return 0;
+    SDL_AudioSpec want = {.freq = p->soft_audio.out_rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 2048}, have;
+    SDL_AudioDeviceID device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (device) p->soft_audio.out_rate = have.freq;
+    return device;
+}
+
+static void *play_software_video(Player *p) {
+    SoftwareVideo *sv = &p->soft_video;
+    const AVCodecParameters *par = p->video->codecpar;
+    if ((int64_t)par->width * par->height > SOFTWARE_VIDEO_MAX_PIXELS)
+        return fail(p, "This is 10-bit H.264 at %dx%d: LG TVs' video decoders can't play it, and it is too large to decode here",
+                    par->width, par->height), NULL;
+    if (!open_software_video(p)) {
+        close_software_video(p);
+        return fail(p, "Couldn't start decoding this video"), NULL;
+    }
+    if (p->audio) {
+        p->audio_in_software = true;
+        if (open_software_audio(p, false)) sv->device = open_sound_device(p);
+        if (!sv->device) {
+            LOGI(TAG, "no sound for %s audio: playing without it", avcodec_get_name(p->audio->codecpar->codec_id));
+            p->audio->discard = AVDISCARD_ALL;
+            p->audio = NULL;
+            p->audio_in_software = false;
+        }
+    }
+    p->start_pts_ns = p->format->start_time != AV_NOPTS_VALUE ? p->format->start_time * 1000 : 0;
+    describe_streams(p);
+    pthread_mutex_lock(&p->lock);
+    p->status.software_video = true;
+    size_t used = strlen(p->status.video_desc);
+    snprintf(p->status.video_desc + used, sizeof p->status.video_desc - used, " · decoded by Outplay");
+    p->status.state = PLAYER_PLAYING;
+    p->status.opened_ms = mono_ms() - p->t0_ms;
+    p->seek_target_ns = p->options.start_ms > 0 ? p->options.start_ms * 1000000 : 0;
+    pthread_mutex_unlock(&p->lock);
+    LOGI(TAG, "playing %s; sound: %s", p->status.video_desc, p->status.audio_desc);
+    p->loaded = true;
+    seek_software_video(p); /* to the start, or the resume point: the sound waits for the first picture */
+    p->seeks_allowed = 1;
+    bool paused_now = false, ended = false;
+    int read_errors = 0;
+    int64_t stats_ms = mono_ms();
+    long shown_at_stats = 0, dropped_at_stats = 0;
+    while (!p->stop && p->status.state != PLAYER_FAILED) {
+        handle_requests(p);
+        ended = p->eos_pushed; /* a seek starts reading again */
+        bool paused = p->paused;
+        if (sv->sound_held) {
+            /* the first picture is on screen and the rest of the frames are filled: a head start */
+            pthread_mutex_lock(&p->lock);
+            bool landed = sv->landed_pts_ns != NO_PTS, decoder_done = sv->decoder_done;
+            pthread_mutex_unlock(&p->lock);
+            bool reached = landed && video_frames_waiting(&sv->frames) >= VIDEO_FRAME_COUNT - 1;
+            if (reached || decoder_done || mono_ms() - sv->held_since_ms > SOUND_HOLD_MAX_MS) {
+                sv->sound_held = false;
+                if (sv->device && !paused) SDL_PauseAudioDevice(sv->device, 0);
+                pthread_mutex_lock(&p->lock);
+                p->status.seeking = false;
+                pthread_mutex_unlock(&p->lock);
+                notify(p);
+            }
+        }
+        if (paused != paused_now && !sv->sound_held) {
+            paused_now = paused;
+            if (sv->device) SDL_PauseAudioDevice(sv->device, paused_now);
+        }
+        int64_t queued_ns = sv->device ? (int64_t)SDL_GetQueuedAudioSize(sv->device) * NS_PER_SEC / ((int64_t)p->soft_audio.out_rate * 4) : 0;
+        advance_software_clock(p, paused, queued_ns);
+        if (mono_ms() - stats_ms >= 10000) {
+            pthread_mutex_lock(&sv->frames.lock);
+            long shown = sv->frames.shown, dropped = sv->frames.dropped;
+            pthread_mutex_unlock(&sv->frames.lock);
+            LOGI(TAG, "software video: %ld pictures shown, %ld late and skipped in %lld s", shown - shown_at_stats,
+                 dropped - dropped_at_stats, (long long)(mono_ms() - stats_ms) / 1000);
+            shown_at_stats = shown, dropped_at_stats = dropped, stats_ms = mono_ms();
+        }
+        pthread_mutex_lock(&p->lock);
+        int packets_waiting = sv->packet_count;
+        bool decoder_done = sv->decoder_done;
+        pthread_mutex_unlock(&p->lock);
+        if (ended) {
+            if (decoder_done && queued_ns == 0 && video_frames_waiting(&sv->frames) == 0 && !sv->sound_held) {
+                pthread_mutex_lock(&p->lock);
+                if (p->status.state == PLAYER_PLAYING) {
+                    p->status.state = PLAYER_ENDED;
+                    LOGI(TAG, "end of file");
+                }
+                pthread_mutex_unlock(&p->lock);
+                notify(p);
+            }
+            wait_for_request(p, 10);
+            continue;
+        }
+        bool sound_full = !sv->device || queued_ns > MUSIC_AHEAD_MS * 1000000LL;
+        if ((sound_full && packets_waiting >= VIDEO_PACKETS_AHEAD) || packets_waiting == VIDEO_PACKET_CAPACITY) {
+            wait_for_room(p, 10);
+            continue;
+        }
+        int err = av_read_frame(p->format, p->packet);
+        if (err < 0) {
+            if (p->stop || p->seek_pending) continue;
+            if (!really_ended(p, err) && ++read_errors <= READ_RETRIES) {
+                LOGI(TAG, "read failed, retry %d", read_errors);
+                if (p->format->pb) p->format->pb->error = 0, p->format->pb->eof_reached = 0;
+                wait_for_request(p, 1000);
+                continue;
+            }
+            if (!really_ended(p, err) && err != AVERROR_EOF) {
+                fail(p, "Lost the connection to the file");
+                break;
+            }
+            if (p->audio) music_queue_packet(p, sv->device, NULL, &sv->queued_end_ns); /* the sound decoder's last frames */
+            pthread_mutex_lock(&p->lock);
+            bool queued = video_packets_push(p, NULL);
+            pthread_mutex_unlock(&p->lock);
+            if (queued) p->eos_pushed = ended = true;
+            continue;
+        }
+        read_errors = 0;
+        int index = p->packet->stream_index;
+        p->last_read_pts_ns = packet_pts_ns(p->packet, p->format->streams[index]);
+        if (index == p->video->index) {
+            AVPacket *copy = av_packet_clone(p->packet);
+            pthread_mutex_lock(&p->lock);
+            if (copy && !video_packets_push(p, copy)) av_packet_free(&copy);
+            pthread_mutex_unlock(&p->lock);
+        } else if (p->audio && index == p->audio->index) {
+            music_queue_packet(p, sv->device, p->packet, &sv->queued_end_ns);
+        } else if (p->subtitle && index == p->subtitle->index) {
+            decode_subtitle_packet(p, p->packet);
+        }
+        av_packet_unref(p->packet);
+    }
+    close_software_video(p);
+    return NULL;
+}
+
+bool player_video_frame_due(Player *p) {
+    if (!p || !p->soft_video.frames_ready) return false;
+    return video_frames_due(&p->soft_video.frames, player_position_pts_ns(p));
+}
+
+bool player_video_frame(Player *p, const uint8_t **luma, const uint8_t **chroma, int *width, int *height, bool *is_new) {
+    if (!p || !p->soft_video.frames_ready) return false;
+    const VideoFrame *frame = video_frames_pick(&p->soft_video.frames, player_position_pts_ns(p), is_new);
+    if (!frame) return false;
+    *luma = frame->luma, *chroma = frame->chroma;
+    *width = p->soft_video.frames.width, *height = p->soft_video.frames.height;
+    return true;
 }
 
 /* ---- older formats, played by the TV's media server from the file */
@@ -1666,6 +2093,7 @@ static void *player_main(void *arg) {
     if (!p->video && p->audio) return play_music(p);
     if (!p->video) return fail(p, "This file has no video or sound"), NULL;
     enum AVCodecID video_codec = p->video->codecpar->codec_id;
+    if (plays_in_software(p->video)) return play_software_video(p);
     if (!hw_video_codec_name(video_codec) && media_server_video_codec(video_codec) && p->url[0] == '/')
         return play_through_media_server(p);
     if (!hw_video_codec_name(video_codec))
@@ -1961,6 +2389,11 @@ void player_close(Player *p) {
             /* the thread is blocked in the kernel; the decoder is freed now so the next file can play */
             LOGI(TAG, "player thread still busy after %d ms; finishing in the background", CLOSE_WAIT_MS);
             release_pipeline(p);
+            /* the software video decoder thread stops now; its memory goes when the player thread ends
+               (it is that thread's to free, once its read gives up) */
+            pthread_mutex_lock(&p->lock);
+            if (p->soft_video.thread_started) pthread_cond_broadcast(&p->soft_video.packets_changed);
+            pthread_mutex_unlock(&p->lock);
             pthread_t reaper;
             if (pthread_create(&reaper, NULL, reap_player, p) == 0) pthread_detach(reaper);
             return; /* leaked if no thread could be made: better than freeing what the stuck thread uses */
@@ -1977,6 +2410,8 @@ static void free_player(Player *p) {
     av_packet_free(&p->packet);
     av_packet_free(&p->filtered);
     media_close(&p->format);
+    if (p->soft_video.decoder) avcodec_free_context(&p->soft_video.decoder);
+    if (p->soft_video.frames_ready) video_frames_destroy(&p->soft_video.frames);
     subtitle_queue_destroy(&p->subtitles);
     for (int i = 0; i < p->sidecar_count; i++) subtitle_list_free(p->sidecars[i].items);
     pthread_mutex_destroy(&p->lock);

@@ -35,6 +35,8 @@
 #define RESUME_SAVE_INTERVAL_MS 30000
 /* Subtitle cues are checked this often while playing; a redraw happens only when what is shown changes. */
 #define PLAYING_TICK_MS 33
+/* how often a picture decoded here is checked for (frames fall due every ~42 ms at 24 fps) */
+#define SOFTWARE_VIDEO_TICK_MS 4
 #define MENU_MAX_ROWS (4 + 2 * PLAYER_MAX_TRACKS + 8)
 #define SUBTITLE_DELAY_STEP_MS 100
 #define SUBTITLE_DELAY_LIMIT_MS 10000
@@ -850,7 +852,8 @@ int player_screen_tick(void) {
         return next >= 0 ? 0 : 100;
     }
     if (g.status.state != PLAYER_ENDED) g.ended_ms = 0; /* played again from the end */
-    tv_keep_screen_on(g.music && g.status.state == PLAYER_PLAYING && !g.status.paused);
+    /* nothing plays on the TV's video pipeline for music or video decoded here, so its screen saver would come on */
+    tv_keep_screen_on((g.music || g.status.software_video) && g.status.state == PLAYER_PLAYING && !g.status.paused);
     if (g.status.state == PLAYER_ENDED && !g.music && !has_next() && !g.ended_ms) {
         save_resume_point(); /* finished: forgets this file's resume point */
         g.ended_ms = mono_ms();
@@ -871,7 +874,22 @@ int player_screen_tick(void) {
         g.dirty = true;
         return 0; /* next frame */
     }
+    if (g.status.software_video && g.status.state == PLAYER_PLAYING && !g.status.paused) {
+        /* pictures decoded here are drawn by the UI as each one falls due */
+        if (player_video_frame_due(g.player)) g.dirty = true;
+        return SOFTWARE_VIDEO_TICK_MS;
+    }
     return g.status.state == PLAYER_PLAYING ? PLAYING_TICK_MS : 100;
+}
+
+/* A picture decoded here (the TV's video plane shows nothing under it). */
+static void draw_software_video(void) {
+    const uint8_t *luma, *chroma;
+    int width, height;
+    bool is_new;
+    if (!player_video_frame(g.player, &luma, &chroma, &width, &height, &is_new)) return;
+    SDL_Rect r = video_rect();
+    gfx_video_nv12(is_new ? luma : NULL, chroma, width, height, r.x, r.y, r.w, r.h);
 }
 
 /* ---- drawing */
@@ -1538,6 +1556,7 @@ void player_screen_draw(void) {
     } else if (!picture) {
         draw_opening();
     } else {
+        if (s->software_video) draw_software_video();
         float osd = g.osd_alpha.value;
         draw_subtitles(osd * OSD_SUBTITLE_LIFT);
         if (osd > 0.01f) {

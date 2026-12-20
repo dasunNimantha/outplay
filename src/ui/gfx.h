@@ -61,3 +61,6 @@ bool gfx_screenshot(const char *path, int fb_w, int fb_h);
 Tex gfx_tex_create(int w, int h, bool alpha_only, const void *pixels);
 void gfx_tex_update(Tex *t, int x, int y, int w, int h, const void *pixels);
 void gfx_tex_destroy(Tex *t);
+
+/* An 8-bit NV12 picture (tightly packed planes) drawn into the rect; luma NULL redraws the last one. */
+void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, float x, float y, float dw, float dh);

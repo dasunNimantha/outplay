@@ -34,6 +34,11 @@ CLIPS = {
     'dvd.mpg': (VIDEO + SOUND_48K, ['-c:v', 'mpeg2video', '-c:a', 'ac3']),
     'mjpeg.avi': (VIDEO + SOUND_44K, ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-c:a', 'pcm_s16le']),
     'mpeg1-mp2.mpg': (VIDEO + SOUND_44K, ['-c:v', 'mpeg1video', '-c:a', 'mp2']),
+    # 10-bit H.264, which LG's decoders can't play: decoded in software
+    # (a keyframe a second: software video seeks to the keyframe before the target)
+    'hi10p.mkv': (VIDEO + SOUND_48K, ['-c:v', 'libx264', '-profile:v', 'high10', '-pix_fmt', 'yuv420p10le', '-g', '25',
+                                      '-c:a', 'aac']),
+    'hi10p-silent.mkv': (VIDEO, ['-c:v', 'libx264', '-profile:v', 'high10', '-pix_fmt', 'yuv420p10le', '-g', '25']),
     # two sound tracks and a subtitle track in the file
     'mpeg4-tracks.mkv': (VIDEO + SOUND_48K + SOUND_48K + ['-i', 'embedded.srt'],
                          ['-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:s', '-c:v', 'mpeg4', '-c:a', 'ac3',
@@ -82,6 +87,8 @@ def play(harness, folder, path, case, **env):
             report['error'] = line[len('error: '):]
         elif line.startswith('video: '):
             report['video'] = line[len('video: '):]
+        elif line.startswith('software video: '):
+            report['pictures'] = int(line.split()[2])
         elif line.startswith('audio tracks '):
             report['audio_tracks'] = int(line.split()[-1])
         elif line.startswith('clock '):
@@ -224,6 +231,37 @@ def main():
             subtitle_lines = [line for line in report['lines'] if line.startswith('subtitle track')]
             check(case, len(subtitle_lines) == 1 and 'file' in subtitle_lines[0], f'offers only the subtitle file: {subtitle_lines}')
             check(case, subtitle_lines and '(shown)' in subtitle_lines[0], 'shows it in place of the track in the file')
+
+        # Video decoded in software (10-bit H.264): every picture shown, the clock with the sound.
+        pictures_in_clip = CLIP_SECONDS * 25
+        for name in ('hi10p.mkv', 'hi10p-silent.mkv'):
+            if name in made:
+                case, report = run(name)
+                check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
+                check(case, report['payload'] is None, 'the TV pipeline is not used')
+                check(case, report.get('pictures', 0) >= pictures_in_clip * 0.9,
+                      f"shows the pictures ({report.get('pictures')} of {pictures_in_clip})")
+                clock = report.get('clocks', {}).get('after start')
+                check(case, clock is not None and abs(clock[0] - 600) <= CLOCK_TOLERANCE_MS, f'the clock runs from the start: {clock}')
+
+        if 'hi10p.mkv' in made:
+            # it lands on the keyframe at or before the target: up to a second early in these clips
+            def landed_near(clock, target_ms):
+                return clock is not None and target_ms - 1000 + 600 - CLOCK_TOLERANCE_MS <= clock[0] <= target_ms + 600 + CLOCK_TOLERANCE_MS
+
+            case, report = run('hi10p.mkv', 'software video resume', HARNESS_START_MS=1500)
+            clock = report.get('clocks', {}).get('after start')
+            check(case, landed_near(clock, 1500), f'starts at the resume point: {clock}')
+            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+
+            case, report = run('hi10p.mkv', 'software video seek', HARNESS_SEEK_TO_MS=2000)
+            clock = report.get('clocks', {}).get('after seek')
+            check(case, landed_near(clock, 2000), f'the seek moved playback: {clock}')
+
+            with open(os.path.join(folder, 'hi10p.en.srt'), 'w') as f:
+                f.write(SUBTITLES)
+            case, report = run('hi10p.mkv', 'software video subtitle file')
+            check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
 
         if 'mpeg1-mp2.mpg' in made:
             case, report = run('mpeg1-mp2.mpg')

@@ -1,7 +1,8 @@
 /* Plays a file through the real player into tests/fake_pipeline.c and prints what it reported.
  *   FAKE_PIPELINE_AUDIO=out.ac3 FAKE_PIPELINE_PAYLOAD=load.json player_harness file.mkv
  * HARNESS_START_MS starts part-way (a resume point). HARNESS_SEEK_TO_MS seeks there once it plays.
- * On the media server route it prints the player's clock next to the fake's real position. */
+ * It prints the player's clock after the start and the seek (next to the fake's real position on the
+ * media server route), and takes software-decoded pictures as they fall due, as the UI does. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -10,7 +11,7 @@
 #include "fake_pipeline.h"
 #include "../src/player/player.h"
 
-#define TICK_MS 50
+#define TICK_MS 10
 #define SETTLE_MS 600 /* lets a few time reports in before the clock is compared */
 
 static void wake(void) {}
@@ -22,7 +23,7 @@ static int64_t env_ms(const char *name) {
 
 static void print_clock_check(Player *player, const PlayerStatus *status, const char *label) {
     int64_t actual_ms = fake_pipeline_media_server_position_ms();
-    if (actual_ms < 0) return;
+    if (actual_ms < 0 && !status->software_video) return; /* the clock is checked for these two routes */
     int64_t shown_pts_ns = player_position_pts_ns(player);
     int64_t shown_ms = shown_pts_ns < 0 ? -1 : (shown_pts_ns - status->start_pts_ns) / 1000000;
     printf("clock %s: player %lld ms, actual %lld ms\n", label, (long long)shown_ms, (long long)actual_ms);
@@ -35,11 +36,17 @@ int main(int argc, char **argv) {
                              .subtitle_stream = PLAYER_TRACK_DEFAULT};
     Player *player = player_open(argv[1], &options, "harness", "window", wake);
     PlayerStatus status;
-    int playing_ms = 0;
+    int playing_ms = 0, pictures_shown = 0;
     bool seeked = false;
     for (int tick = 0; tick < 60000 / TICK_MS; tick++) { /* at most a minute */
         player_status(player, &status);
         if (status.state == PLAYER_ENDED || status.state == PLAYER_FAILED) break;
+        if (status.software_video) {
+            const uint8_t *luma, *chroma;
+            int width, height;
+            bool is_new;
+            if (player_video_frame(player, &luma, &chroma, &width, &height, &is_new) && is_new) pictures_shown++;
+        }
         if (status.state == PLAYER_PLAYING) {
             playing_ms += TICK_MS;
             if (playing_ms == SETTLE_MS) print_clock_check(player, &status, "after start");
@@ -53,6 +60,7 @@ int main(int argc, char **argv) {
     }
     printf("state %d, audio: %s, reencoded %d\n", status.state, status.audio_desc, status.audio_reencoded);
     printf("video: %s\n", status.video_format);
+    if (status.software_video) printf("software video: %d pictures shown\n", pictures_shown);
     if (status.state == PLAYER_FAILED) printf("error: %s\n", status.error);
     printf("audio tracks %d\n", status.audio_track_count);
     for (int i = 0; i < status.subtitle_track_count; i++)

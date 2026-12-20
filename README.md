@@ -60,6 +60,15 @@ file / URL ─► FFmpeg demux (bundled FFmpeg 5.1) ─────────�
   timestamps on `FRAMEREADY` events (about every 200 ms), with elapsed time filling the gaps.
 - Hardware DTS is listed in the TV's codec table, but the pipeline never plays it in BUFFERSTREAM
   mode, so DTS is decoded in software.
+- **Older formats** (DivX/XviD, MPEG-1/2, Motion JPEG) get no picture through BUFFERSTREAM. Local
+  files in these formats are handed to the TV's own media server, which demuxes and decodes them in
+  hardware.
+- **10-bit H.264** (Hi10P, common for anime), which LG's decoders can't play, is decoded by Outplay
+  up to 1080p: three FFmpeg threads, converted to 8-bit with NEON and drawn with a YUV shader in the
+  UI window, timed by the sound played through SDL audio (as music is). The TV's CPU decodes 1080p
+  High 10 at about 1.4× real time at typical anime bitrates (5–6 Mbit/s). Busier video (around
+  9 Mbit/s) can't keep up: late pictures are dropped, non-reference pictures aren't decoded until it's
+  back on time, and the picture stays in sync. Seeking starts from the keyframe before the target.
 
 Measured on the TV with a 1080p HEVC Main 10 + DTS 5.1 + VobSub Matroska file from local storage:
 the file opens in 7–170 ms, the TV decoder is ready after 0.3–1.2 s, and the first picture arrives
@@ -138,7 +147,9 @@ Works on the TV:
   Left/Right 10 s, or click it), and Shuffle, Previous, Play/Pause, Next and Repeat (off, album,
   song). CH+/CH- change songs. A song queues its whole folder; songs don't keep resume points.
 - **Playback:** HEVC 10-bit in hardware, DTS and AAC audio, VobSub, seeking, pause. Surround DTS
-  and TrueHD go to the TV as Dolby Digital 5.1.
+  and TrueHD go to the TV as Dolby Digital 5.1. DivX/XviD, MPEG-1/2 and Motion JPEG play from local
+  files through the TV's media server (not with MP2 sound, which it stalls on). 10-bit H.264 plays
+  decoded by Outplay, with stereo sound.
 - **Track menu:** switches audio and subtitles. Switching audio reopens the file at the same
   position (~0.5 s), because another track can need the other audio path.
 - **Subtitle files:** `Film.srt`, `Film.en.srt`, `Film.English.forced.srt` (also `.ass`, `.ssa`,
@@ -155,7 +166,7 @@ Works on the TV:
   poster and the chosen audio and subtitle tracks, which are used again on resume. They're not kept
   under 30 s or within the last minute. The browser shows "Resume at …", and Red starts over.
 
-Not built yet: software video decoding, libass for styled ASS, HDR signalling. Plex over DLNA
+Not built yet: libass for styled ASS, HDR signalling. Plex over DLNA
 works (4K HEVC + E-AC3 tested). Plex has to be added by address, because SSDP can't reach it from
 the TV's Wi-Fi subnet.
 
@@ -218,6 +229,7 @@ With FFmpeg's development packages and the `ffmpeg` command installed, ctest als
 player against a stand-in for the TV's pipeline:
 - H.264, HEVC, VP9, DTS re-encoded to AC3, MP3 music and subtitle files on the hardware route;
 - DivX/XviD, MPEG-2 and MJPEG through the TV's media server, including resume and seeking;
+- 10-bit H.264 decoded in software, with and without sound, including resume and seeking;
 - the MP2 refusal.
 
 GitHub Actions runs the same tests on every push and pull request.
@@ -244,6 +256,7 @@ A launch parameter `{"target":"<path or URL>"}` plays straight away; Back then q
 | `src/player/player.c` | the player thread: demux, feed, software audio, subtitles, seek, clock |
 | `src/player/pipeline.cpp` | C wrapper over StarfishMediaAPIs |
 | `src/player/media_info.c` | which codecs the TV decodes, and the Load payload |
+| `src/player/video_frames.c` | pictures decoded in software, waiting for the UI; 10-bit to NV12 conversion |
 | `src/player/subtitles.c` | subtitle queue between threads, bitmap and ASS conversion |
 | `src/app.c` | switches between the browser and the player |
 | `src/ui/browser.c` | the browser screen |

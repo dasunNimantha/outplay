@@ -129,3 +129,10 @@ bool player_spectrum(Player *p, uint8_t *bands) {
     }
     return true;
 }
+
+bool player_video_frame_due(Player *p) { return (void)p, false; }
+
+bool player_video_frame(Player *p, const uint8_t **luma, const uint8_t **chroma, int *width, int *height, bool *is_new) {
+    (void)p, (void)luma, (void)chroma, (void)width, (void)height, (void)is_new;
+    return false;
+}

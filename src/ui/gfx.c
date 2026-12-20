@@ -565,3 +565,68 @@ bool gfx_screenshot(const char *path, int w, int h) {
     return true;
 }
 
+/* ---- video decoded in software: NV12 planes drawn with a BT.709 (limited range) YUV shader */
+
+static const char *VS_VIDEO =
+    "attribute vec2 a_pos; attribute vec2 a_uv; uniform vec2 u_view; varying vec2 v_uv;\n"
+    "void main() { v_uv = a_uv; gl_Position = vec4(a_pos.x / u_view.x * 2.0 - 1.0, 1.0 - a_pos.y / u_view.y * 2.0, 0.0, 1.0); }\n";
+static const char *FS_VIDEO =
+    "precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; uniform sampler2D u_chroma;\n"
+    "void main() {\n"
+    "  float y = (texture2D(u_tex, v_uv).r - 0.0627) * 1.1644;\n"
+    "  vec2 c = texture2D(u_chroma, v_uv).ra - 0.5;\n"
+    "  gl_FragColor = vec4(y + 1.7927 * c.y, y - 0.2132 * c.x - 0.5329 * c.y, y + 2.1124 * c.x, 1.0);\n"
+    "}\n";
+static GLuint g_video_prog, g_video_tex[2];
+static bool g_video_prog_failed;
+static int g_video_w, g_video_h;
+
+static void upload_plane(GLuint texture, GLenum format, int w, int h, const uint8_t *pixels, bool resized) {
+    p_glBindTexture(GL_TEXTURE_2D, texture);
+    if (resized) p_glTexImage2D(GL_TEXTURE_2D, 0, (GLint)format, w, h, 0, format, GL_UNSIGNED_BYTE, pixels);
+    else p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, pixels);
+}
+
+void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, float x, float y, float dw, float dh) {
+    gfx_flush();
+    if (g_video_prog_failed) return;
+    if (!g_video_prog) {
+        g_video_prog = link(VS_VIDEO, FS_VIDEO);
+        if (!g_video_prog) {
+            g_video_prog_failed = true; /* logged by link(); not retried every frame */
+            p_glUseProgram(g_progs[g_cur_prog]);
+            return;
+        }
+        p_glUniform1i(p_glGetUniformLocation(g_video_prog, "u_chroma"), 1);
+        p_glGenTextures(2, g_video_tex);
+        for (int i = 0; i < 2; i++) {
+            p_glBindTexture(GL_TEXTURE_2D, g_video_tex[i]);
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+    }
+    if (luma) { /* NULL: the same picture again, no upload */
+        bool resized = w != g_video_w || h != g_video_h;
+        p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        p_glActiveTexture(GL_TEXTURE1);
+        upload_plane(g_video_tex[1], GL_LUMINANCE_ALPHA, w / 2, h / 2, chroma, resized);
+        p_glActiveTexture(GL_TEXTURE0);
+        upload_plane(g_video_tex[0], GL_LUMINANCE, w, h, luma, resized);
+        g_video_w = w, g_video_h = h;
+    } else {
+        p_glActiveTexture(GL_TEXTURE1);
+        p_glBindTexture(GL_TEXTURE_2D, g_video_tex[1]);
+        p_glActiveTexture(GL_TEXTURE0);
+        p_glBindTexture(GL_TEXTURE_2D, g_video_tex[0]);
+    }
+    Vtx quad[6] = {{.x = x, .y = y, .u = 0, .v = 0},           {.x = x + dw, .y = y, .u = 1, .v = 0},
+                   {.x = x, .y = y + dh, .u = 0, .v = 1},      {.x = x + dw, .y = y, .u = 1, .v = 0},
+                   {.x = x + dw, .y = y + dh, .u = 1, .v = 1}, {.x = x, .y = y + dh, .u = 0, .v = 1}};
+    p_glUseProgram(g_video_prog);
+    p_glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STREAM_DRAW);
+    p_glDrawArrays(GL_TRIANGLES, 0, 6);
+    p_glUseProgram(g_progs[g_cur_prog]);
+    p_glBindTexture(GL_TEXTURE_2D, g_cur_tex);
+}

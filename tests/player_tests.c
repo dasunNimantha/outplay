@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "../src/player/media_info.h"
+#include "../src/player/video_frames.h"
 #include "../src/player/spectrum.h"
 #include "../src/player/subtitles.h"
 #include <math.h>
@@ -111,6 +112,60 @@ static void test_media_server_route(void) {
     free(uri);
 }
 
+/* 34 pixels wide: a remainder after the 16-pixel vector loop for luma and the 8-pixel one for chroma. */
+static void test_video_frame_convert(void) {
+    enum { W = 34, H = 4 };
+    uint16_t y10[W * H], u10[W / 2 * H / 2], v10[W / 2 * H / 2];
+    for (int i = 0; i < W * H; i++) y10[i] = (uint16_t)((i * 7) % 1024);
+    for (int i = 0; i < W / 2 * H / 2; i++) u10[i] = (uint16_t)((i * 13) % 1024), v10[i] = (uint16_t)(1023 - u10[i]);
+    uint8_t luma[W * H], chroma[W * H / 2];
+    const uint8_t *planes10[3] = {(const uint8_t *)y10, (const uint8_t *)u10, (const uint8_t *)v10};
+    const int strides10[3] = {W * 2, W, W};
+    video_frame_convert(planes10, strides10, true, W, H, luma, chroma);
+    bool luma_ok = true, chroma_ok = true;
+    for (int i = 0; i < W * H; i++) luma_ok &= luma[i] == y10[i] >> 2;
+    for (int i = 0; i < W / 2 * H / 2; i++) chroma_ok &= chroma[2 * i] == u10[i] >> 2 && chroma[2 * i + 1] == v10[i] >> 2;
+    CHECK(luma_ok);
+    CHECK(chroma_ok);
+
+    uint8_t y8[W * H], u8[W / 2 * H / 2], v8[W / 2 * H / 2];
+    for (int i = 0; i < W * H; i++) y8[i] = (uint8_t)i;
+    for (int i = 0; i < W / 2 * H / 2; i++) u8[i] = (uint8_t)(i * 3), v8[i] = (uint8_t)(255 - i);
+    const uint8_t *planes8[3] = {y8, u8, v8};
+    const int strides8[3] = {W, W / 2, W / 2};
+    video_frame_convert(planes8, strides8, false, W, H, luma, chroma);
+    CHECK(memcmp(luma, y8, sizeof y8) == 0);
+    CHECK(chroma[2 * 5] == u8[5] && chroma[2 * 5 + 1] == v8[5] && chroma[2 * 16] == u8[16]);
+}
+
+static void test_video_frame_queue(void) {
+    VideoFrameQueue q;
+    CHECK(video_frames_init(&q, 64, 37)); /* odd height rounds down */
+    CHECK(q.width == 64 && q.height == 36);
+    int stop = 0;
+    bool is_new;
+    CHECK(video_frames_pick(&q, 0, &is_new) == NULL && !is_new);
+    for (int i = 0; i < VIDEO_FRAME_COUNT; i++) video_frames_publish(&q, video_frames_acquire(&q, &stop), (i + 1) * 40);
+    stop = 1;
+    CHECK(video_frames_acquire(&q, &stop) == NULL); /* all taken: gives up once stopped */
+    stop = 0;
+    CHECK(!video_frames_due(&q, 39));
+    CHECK(video_frames_due(&q, 40));
+    const VideoFrame *shown = video_frames_pick(&q, 95, &is_new); /* 40 and 80 are due: the newest wins */
+    CHECK(is_new && shown && shown->pts_ns == 80 && q.dropped == 1 && q.shown == 1);
+    shown = video_frames_pick(&q, 100, &is_new); /* nothing newer due: the same picture stays */
+    CHECK(!is_new && shown && shown->pts_ns == 80);
+    CHECK(video_frames_waiting(&q) == VIDEO_FRAME_COUNT - 2);
+    video_frames_drop_waiting(&q); /* a seek: the ones after 80 go, the picture on screen stays */
+    CHECK(video_frames_waiting(&q) == 0 && !video_frames_due(&q, 1000));
+    shown = video_frames_pick(&q, 1000, &is_new);
+    CHECK(!is_new && shown && shown->pts_ns == 80);
+    VideoFrame *frame = video_frames_acquire(&q, &stop);
+    video_frames_release(&q, frame);
+    CHECK(frame->state == VIDEO_FRAME_FREE);
+    video_frames_destroy(&q);
+}
+
 static void test_palette_to_rgba(void) {
     const uint32_t palette[2] = {0x00000000, 0xFF102030};
     uint8_t rgba[2 * 2 * 4];
@@ -174,6 +229,8 @@ int main(void) {
     test_payload_pcm_and_silent();
     test_payload_aac_and_opus();
     test_media_server_route();
+    test_video_frame_convert();
+    test_video_frame_queue();
     test_palette_to_rgba();
     test_ass_to_plain();
     test_subtitle_queue();
