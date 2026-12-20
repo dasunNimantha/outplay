@@ -1899,7 +1899,7 @@ static bool open_software_video(Player *p) {
     SoftwareVideo *sv = &p->soft_video;
     char *helper = video_helper_path();
     sv->decoder = video_decoder_open(p->video->codecpar, p->video->time_base, SOFTWARE_VIDEO_THREADS, helper,
-                                     &sv->frames, &p->stop);
+                                     p->options.frames_in_gpu_memory, &sv->frames, &p->stop);
     free(helper);
     if (!sv->decoder) return false;
     pthread_cond_init(&sv->packets_changed, NULL);
@@ -1980,11 +1980,11 @@ static void *play_software_video(Player *p) {
         ended = p->eos_pushed; /* a seek starts reading again */
         bool paused = p->paused;
         if (sv->sound_held) {
-            /* the first picture is on screen and the rest of the frames are filled: a head start */
+            /* the first picture is on screen and the other frames are filled: a head start */
             pthread_mutex_lock(&p->lock);
             bool landed = sv->landed_pts_ns != NO_PTS, decoder_done = sv->decoder_done;
             pthread_mutex_unlock(&p->lock);
-            bool reached = landed && video_frames_waiting(&sv->frames) >= VIDEO_FRAME_COUNT - 1;
+            bool reached = landed && video_frames_full(&sv->frames);
             if (reached || decoder_done || mono_ms() - sv->held_since_ms > SOUND_HOLD_MAX_MS) {
                 sv->sound_held = false;
                 pthread_mutex_lock(&p->lock);
@@ -2086,6 +2086,11 @@ bool player_video_frame(Player *p, const uint8_t **luma, const uint8_t **chroma,
     *luma = frame->luma, *chroma = frame->chroma;
     *width = p->soft_video.frames.width, *height = p->soft_video.frames.height;
     return true;
+}
+
+bool player_video_frame_buffer(Player *p, int *fd, size_t *luma_offset, size_t *chroma_offset) {
+    if (!p || !p->soft_video.decoder) return false;
+    return video_frames_shown_buffer(&p->soft_video.frames, fd, luma_offset, chroma_offset);
 }
 
 /* ---- older formats, played by the TV's media server from the file */

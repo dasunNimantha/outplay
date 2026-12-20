@@ -64,7 +64,7 @@ else()
       src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
       src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
       src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_list.c src/ui/subtitle_draw.c
-      src/player/subtitles.c src/player/spectrum.c tools/preview/preview_player.c
+      src/player/subtitles.c src/player/spectrum.c src/player/video_frames.c tools/preview/preview_player.c
       third_party/cJSON.c)
     target_include_directories(outplay-preview PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(outplay-preview PRIVATE PkgConfig::PREVIEW ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a

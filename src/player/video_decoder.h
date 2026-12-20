@@ -23,10 +23,12 @@ typedef struct {
 typedef struct VideoDecoder VideoDecoder;
 
 /* helper_path: the helper's executable, or NULL to decode in this process. The decoded pictures go
-   into `frames`, which this sets up (video_frames_init) at the stream's size. stop: once set, every
-   wait on the helper gives up (playback is closing). */
+   into `frames`, which this sets up (video_frames_init) at the stream's size; gpu_memory: in memory
+   the GPU draws from without a copy (frames->gpu_buffer_fd), when it can be had. stop: once set,
+   every wait on the helper gives up (playback is closing). */
 VideoDecoder *video_decoder_open(const AVCodecParameters *par, AVRational time_base, int threads,
-                                 const char *helper_path, VideoFrameQueue *frames, const volatile int *stop);
+                                 const char *helper_path, bool gpu_memory, VideoFrameQueue *frames,
+                                 const volatile int *stop);
 /* pkt NULL: the end of the stream, the decoder gives up its last pictures. */
 void video_decoder_send(VideoDecoder *d, const AVPacket *pkt);
 /* The next picture decoded from what was sent, false once it wants more. One of take and skip must

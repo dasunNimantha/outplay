@@ -78,8 +78,8 @@ static uint32_t picture_format(int format) {
 }
 
 static void convert_into(uint32_t slot) {
-    size_t frame_bytes = video_frame_bytes((int)frame_width, (int)frame_height);
-    uint8_t *luma = frames_memory + frame_bytes * slot, *chroma = luma + (size_t)frame_width * frame_height;
+    VideoFrameLayout layout = video_frame_layout((int)frame_width, (int)frame_height, (int)slot_count);
+    uint8_t *luma = frames_memory + layout.slot_bytes * slot, *chroma = luma + layout.chroma_offset;
     const uint8_t *planes[3] = {picture->data[0], picture->data[1], picture->data[2]};
     const int strides[3] = {picture->linesize[0], picture->linesize[1], picture->linesize[2]};
     video_frame_convert(planes, strides, picture->format == AV_PIX_FMT_YUV420P10LE, (int)frame_width,
@@ -150,7 +150,7 @@ static bool open_decoder(const VhHeader *header, VhOpened *opened) {
     if (message.protocol != VIDEO_HELPER_PROTOCOL || message.slot_count == 0 || message.slot_count > 64) return false;
 
     slot_count = message.slot_count, frame_width = message.frame_width, frame_height = message.frame_height;
-    size_t bytes = video_frame_bytes((int)frame_width, (int)frame_height) * slot_count;
+    size_t bytes = video_frame_layout((int)frame_width, (int)frame_height, (int)slot_count).total_bytes;
     frames_memory = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, VIDEO_HELPER_FRAMES_FD, 0);
     if (frames_memory == MAP_FAILED) return false;
     close(VIDEO_HELPER_FRAMES_FD);
