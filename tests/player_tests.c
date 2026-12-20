@@ -8,6 +8,8 @@
 #include "../src/player/video_frames.h"
 #include "../src/player/spectrum.h"
 #include "../src/player/subtitles.h"
+#include "../src/ui/settings.h"
+#include <unistd.h>
 #include <math.h>
 
 static int failures;
@@ -138,6 +140,38 @@ static void test_video_frame_convert(void) {
     CHECK(chroma[2 * 5] == u8[5] && chroma[2 * 5 + 1] == v8[5] && chroma[2 * 16] == u8[16]);
 }
 
+static void test_settings(void) {
+    char path[] = "/tmp/outplay-settings-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    close(fd);
+    unlink(path);
+    settings_load(path); /* no file: the defaults */
+    Settings *s = settings();
+    CHECK(s->subtitle_scale == 1.0f && s->subtitle_colour == 0 && s->subtitle_background == SUBTITLE_OUTLINE);
+    CHECK(s->seek_step_s == 30 && s->up_next && !s->subtitle_language[0] && !s->audio_language[0]);
+    s->subtitle_colour = 1, s->subtitle_scale = 1.3f, s->subtitle_background = SUBTITLE_BOX, s->seek_step_s = 10, s->up_next = false;
+    snprintf(s->subtitle_language, sizeof s->subtitle_language, "spa");
+    snprintf(s->audio_language, sizeof s->audio_language, "jpn");
+    snprintf(s->theme, sizeof s->theme, "dusk");
+    settings_save();
+    memset(s, 0, sizeof *s);
+    settings_load(path);
+    CHECK(s->subtitle_colour == 1 && fabsf(s->subtitle_scale - 1.3f) < 0.001f && s->subtitle_background == SUBTITLE_BOX);
+    CHECK(s->seek_step_s == 10 && !s->up_next && strcmp(s->subtitle_language, "spa") == 0 && strcmp(s->audio_language, "jpn") == 0);
+    CHECK(strcmp(s->theme, "dusk") == 0 && strcmp(settings_colour_name(1), "Yellow") == 0);
+    /* values from a hand-edited or older file: out of range or unknown fall back */
+    FILE *file = fopen(path, "w");
+    fputs("{\"subtitle_colour\":99,\"subtitle_scale\":9,\"subtitle_background\":-1,\"subtitle_language\":\"xx\","
+          "\"audio_language\":\"zzz\",\"seek_step_s\":7,\"view\":\"list\"}",
+          file);
+    fclose(file);
+    settings_load(path);
+    CHECK(s->subtitle_colour == 0 && s->subtitle_scale == SUBTITLE_SCALE_MAX && s->subtitle_background == SUBTITLE_OUTLINE);
+    CHECK(!s->subtitle_language[0] && !s->audio_language[0] && s->seek_step_s == 30 && strcmp(s->view, "list") == 0);
+    unlink(path);
+}
+
 static void test_video_frame_queue(void) {
     VideoFrameQueue q;
     CHECK(video_frames_init(&q, 64, 37, NULL)); /* odd height rounds down */
@@ -230,6 +264,7 @@ int main(void) {
     test_payload_aac_and_opus();
     test_media_server_route();
     test_video_frame_convert();
+    test_settings();
     test_video_frame_queue();
     test_palette_to_rgba();
     test_ass_to_plain();

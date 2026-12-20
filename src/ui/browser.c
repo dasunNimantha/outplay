@@ -27,6 +27,8 @@
 #include "images.h"
 #include "motion.h"
 #include "source_form.h"
+#include "settings.h"
+#include "settings_screen.h"
 #include "theme.h"
 
 #define TAG "browser"
@@ -41,10 +43,10 @@
 #define MAX_SHARES 32
 /* visible_cards: the "add a network source" card */
 #define ADD_CARD (-1)
-/* Settings shows one card per theme; the cards list holds them as THEME_CARD(index). */
-#define THEME_CARD(index) (-2 - (index))
-#define IS_THEME_CARD(card) ((card) <= -2)
-#define THEME_OF_CARD(card) (-2 - (card))
+/* Settings shows one card per section; the cards list holds them as SECTION_CARD(section). */
+#define SECTION_CARD(section) (-2 - (section))
+#define IS_SECTION_CARD(card) ((card) <= -2)
+#define SECTION_OF_CARD(card) ((SettingsSection)(-2 - (card)))
 
 /* ---- layout (virtual 1920x1080) */
 
@@ -688,7 +690,7 @@ static int visible_cards(int *out) {
     if (g.rail == RAIL_RECENT) return 0;
     int count = 0;
     if (g.rail == RAIL_SETTINGS) {
-        for (int i = 0; i < theme_count() && count < MAX_ITEMS; i++) out[count++] = THEME_CARD(i);
+        for (int i = 0; i < SETTINGS_SECTION_COUNT && count < MAX_ITEMS; i++) out[count++] = SECTION_CARD(i);
         return count;
     }
     for (int i = 0; i < g.sources.count && count < MAX_ITEMS; i++) {
@@ -996,7 +998,7 @@ static void open_form(int source_index) {
 }
 
 static void edit_card(int card) {
-    if (IS_THEME_CARD(card)) return;
+    if (IS_SECTION_CARD(card)) return;
     if (card == ADD_CARD) {
         open_form(-1);
         return;
@@ -1007,9 +1009,8 @@ static void edit_card(int card) {
 }
 
 static BrowserAction open_card(int card, BrowserChoice *choice) {
-    if (IS_THEME_CARD(card)) {
-        theme_use(THEME_OF_CARD(card));
-        save_prefs();
+    if (IS_SECTION_CARD(card)) {
+        settings_screen_open(SECTION_OF_CARD(card));
         g.dirty = true;
         return BROWSER_NOTHING;
     }
@@ -1239,25 +1240,18 @@ static void activate_header_item(int item) {
 }
 
 static void save_prefs(void) {
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "view", VIEW_KEYS[g.view]);
-    cJSON_AddStringToObject(root, "theme", g_theme->id);
-    char *text = cJSON_PrintUnformatted(root);
-    if (text) file_write_atomic(g.prefs_path, text, strlen(text));
-    free(text);
-    cJSON_Delete(root);
+    Settings *prefs = settings();
+    snprintf(prefs->view, sizeof prefs->view, "%s", VIEW_KEYS[g.view]);
+    snprintf(prefs->theme, sizeof prefs->theme, "%s", g_theme->id);
+    settings_save();
 }
 
 static void load_prefs(void) {
-    char *text = file_read(g.prefs_path, NULL);
-    cJSON *root = text ? cJSON_Parse(text) : NULL;
-    const cJSON *view = cJSON_GetObjectItemCaseSensitive(root, "view");
+    settings_load(g.prefs_path);
+    const Settings *prefs = settings();
     for (int i = 0; i < VIEW_COUNT; i++)
-        if (cJSON_IsString(view) && strcmp(view->valuestring, VIEW_KEYS[i]) == 0) g.view = (FolderView)i;
-    const cJSON *theme = cJSON_GetObjectItemCaseSensitive(root, "theme");
-    if (cJSON_IsString(theme)) theme_use_id(theme->valuestring);
-    cJSON_Delete(root);
-    free(text);
+        if (strcmp(prefs->view, VIEW_KEYS[i]) == 0) g.view = (FolderView)i;
+    if (prefs->theme[0]) theme_use_id(prefs->theme);
 }
 
 static void change_view(int step) {
@@ -1322,6 +1316,11 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
 }
 
 BrowserAction browser_key(const KeyPress *kp, BrowserChoice *choice) {
+    if (settings_screen_is_open()) {
+        settings_screen_key(kp);
+        g.dirty = true;
+        return BROWSER_NOTHING;
+    }
     if (source_form_is_open()) {
         form_key(kp);
         return BROWSER_NOTHING;
@@ -1385,6 +1384,11 @@ static void view_button_rect(const Place *place, float *x, float *w) {
 }
 
 BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choice) {
+    if (settings_screen_is_open()) {
+        settings_screen_pointer(x, y, click);
+        g.dirty = true;
+        return BROWSER_NOTHING;
+    }
     if (source_form_is_open()) {
         form_action(source_form_pointer(x, y, click));
         return BROWSER_NOTHING;
@@ -1452,6 +1456,12 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
 /* The Magic Remote wheel: up/down through rows. */
 void browser_wheel(int steps) {
     if (source_form_is_open()) return;
+    if (settings_screen_is_open()) {
+        KeyPress kp = {.key = steps > 0 ? K_UP : K_DOWN};
+        for (int i = 0; i < abs(steps); i++) settings_screen_key(&kp);
+        g.dirty = true;
+        return;
+    }
     if (g.depth == 0) {
         KeyPress kp = {.key = steps > 0 ? K_UP : K_DOWN};
         for (int i = 0; i < abs(steps); i++) home_key(&kp, NULL);
@@ -1519,6 +1529,7 @@ static bool animate(float dt) {
         moving = true;
     }
     moving |= source_form_animate(dt);
+    moving |= settings_screen_animate(dt);
     if (g.toast_until_ms && mono_ms() > g.toast_until_ms) g.toast_until_ms = 0, moving = true;
     return moving;
 }
@@ -1791,23 +1802,19 @@ static void draw_theme_preview(const Theme *theme, float x, float y, float w, fl
     gfx_rrect(cards_x + 80, button_y + 9, (w - (cards_x - x) - 96) * 0.45f, 6, 3, theme->accent);
 }
 
-static void draw_theme_card(int index, float x, float y, float w, float zoom, bool focused) {
-    const Theme *theme = theme_at(index);
-    const float h = CARD_H, radius = 30, pad = 16, preview_h = 140;
-    bool in_use = index == theme_index();
+/* A section of Settings; Appearance shows the theme in use in miniature. */
+static void draw_section_card(SettingsSection section, float x, float y, float w, float zoom, bool focused) {
+    const float h = CARD_H, radius = 30;
     card_begin(x, y, w, h, radius, zoom, focused);
-    draw_theme_preview(theme, x + pad, y + pad, w - 2 * pad, preview_h);
-    if (in_use) {
-        float badge_x = x + w - pad - 50, badge_y = y + pad + 12;
-        gfx_rrect(badge_x, badge_y, 38, 38, 19, COLOR_ACCENT);
-        icon_draw(ICON_CHECK, badge_x + 19, badge_y + 19, 22, COLOR_ON_ACCENT);
+    if (section == SETTINGS_APPEARANCE) {
+        draw_theme_preview(g_theme, x + w - 30 - 200, y + 24, 200, 110);
     }
-    float text_y = y + pad + preview_h + 14, text_w = w - 2 * pad - 12;
-    const char *status = in_use ? "In use" : "";
-    float status_w = in_use ? text_width(FONT_SEMIBOLD, 22, status) + 12 : 0;
-    text_draw_fit(FONT_DISPLAY_SEMI, 28, x + pad + 6, text_y, text_w - status_w, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, theme->name);
-    if (in_use) text_draw(FONT_SEMIBOLD, 22, x + w - pad - 6 - status_w + 12, text_y + 5, focused ? COLOR_ON_FOCUS_DIM : COLOR_DIM, status);
-    text_draw_fit(FONT_SEMIBOLD, 20, x + pad + 6, text_y + 40, text_w, 0, focused ? COLOR_ON_FOCUS_DIM : COLOR_FAINT, theme->description);
+    gfx_rrect(x + 30, y + 28, 72, 72, 22, focused ? g_theme->accent_tile : COLOR_ACCENT_SOFT);
+    icon_draw(settings_section_icon(section), x + 66, y + 64, 40, focused ? g_theme->on_accent_tile : g_theme->accent_light);
+    char summary[160];
+    settings_section_summary(section, summary, sizeof summary);
+    text_draw_fit(FONT_DISPLAY_SEMI, 32, x + 30, y + 140, w - 60, 0, focused ? COLOR_ON_FOCUS : COLOR_TEXT, settings_section_title(section));
+    text_draw_fit(FONT_SEMIBOLD, 22, x + 30, y + 190, w - 60, 0, focused ? COLOR_ON_FOCUS_DIM : COLOR_FAINT, summary);
     card_end();
 }
 
@@ -1906,7 +1913,7 @@ static void draw_home(void) {
             float x = MAIN_X + (i % CARD_COLUMNS) * (card_w() + CARD_GAP);
             float y = MAIN_TOP + (i / CARD_COLUMNS) * (CARD_H + CARD_GAP) - scroll;
             if (y > UI_H || y + CARD_H < 0) continue;
-            if (IS_THEME_CARD(cards[i])) draw_theme_card(THEME_OF_CARD(cards[i]), x, y, card_w(), g.card_zoom[i].value, focused);
+            if (IS_SECTION_CARD(cards[i])) draw_section_card(SECTION_OF_CARD(cards[i]), x, y, card_w(), g.card_zoom[i].value, focused);
             else if (cards[i] == ADD_CARD) draw_add_card(x, y, card_w(), g.card_zoom[i].value, focused);
             else draw_source_card(&g.sources.items[cards[i]], x, y, card_w(), g.card_zoom[i].value, focused);
         }
@@ -1932,7 +1939,7 @@ static void draw_home(void) {
     bool editable = false;
     for (int i = 0; i < card_count; i++) editable |= cards[i] >= 0 && g.sources.items[cards[i]].source_index >= 0;
     if (g.rail == RAIL_SETTINGS)
-        text_draw(FONT_SEMIBOLD, 23, MAIN_X, UI_H - 70, COLOR_FAINT, "Theme: the colours of Outplay everywhere. OK to use one.");
+        text_draw(FONT_SEMIBOLD, 23, MAIN_X, UI_H - 70, COLOR_FAINT, "OK to open a section. Changes are saved at once.");
     if (g.rail == RAIL_NETWORK && editable) {
         gfx_rrect(MAIN_X, UI_H - 66, 22, 22, 11, HEX(0xE5484DFF));
         text_draw(FONT_SEMIBOLD, 23, MAIN_X + 36, UI_H - 70, COLOR_FAINT, "Red button: edit or remove a source you added");
@@ -2054,6 +2061,7 @@ void browser_draw(void) {
     if (g.depth == 0) draw_home();
     else draw_folder();
     source_form_draw();
+    settings_screen_draw();
     draw_toast();
 }
 
@@ -2072,6 +2080,7 @@ void browser_shutdown(void) {
     entry_list_free(&g.servers);
     g.form_serial++;
     source_form_close();
+    settings_screen_close();
     net_source_free(&g.form_candidate);
     sources_free(&g.net_sources);
     free(g.sources_path);

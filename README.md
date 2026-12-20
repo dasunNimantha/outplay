@@ -95,9 +95,19 @@ Outplay looks like webOS's Home Hub, so it feels built into the TV.
   connected USB drive with its name (vendor and model from `/sys/block`) and free space, an
   unplugged drive with when it was last seen (`drives.json`, kept for a day), an online or offline media server,
   TV storage. "Pick up where you left off" sits below.
-- **Themes:** Settings offers six: Sky (the default deep blue), Graphite, Slate, Dusk, Aurora and
-  Ember, each previewed in its own colours and kept in `prefs.json`. Text on accent buttons is
-  white or near-black, whichever keeps it readable on that accent (`src/ui/theme.c`).
+- **Settings:** four sections, each a panel of rows changed with ←/→ and saved at once in
+  `prefs.json` (`src/ui/settings.c`, `src/ui/settings_screen.c`):
+  - **Appearance:** six themes: Sky (the default deep blue), Graphite, Slate, Dusk, Aurora and
+    Ember, applied as you go. Text on accent buttons is white or near-black, whichever keeps it
+    readable on that accent (`src/ui/theme.c`).
+  - **Subtitles:** colour (six presets), size (also in Quick settings), background (outline,
+    shadow or a dark box) and a preferred language (or off unless turned on), with a live sample.
+    The look applies to text subtitles; picture subtitles (PGS, VobSub) keep their own.
+  - **Playback:** a preferred audio language, the ←/→ skip (10, 30 or 60 s) and whether Up Next
+    plays the next episode.
+  - **About:** the version, whether 10-bit H.264 is decoded by the 64-bit helper, and licences.
+  - A track chosen for a file (and remembered with its resume point) wins over the preferred
+    languages.
 - **Folders:** three views, switched with the View button at the top (Up from the first row) or the
   Green button, and kept in `<data dir>/prefs.json`: Grid (4 columns), Compact (6) and List (one
   row per item). Each item shows a frame, the file name in mono, and its length or size.

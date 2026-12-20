@@ -43,6 +43,12 @@ CLIPS = {
     'mpeg4-tracks.mkv': (VIDEO + SOUND_48K + SOUND_48K + ['-i', 'embedded.srt'],
                          ['-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:s', '-c:v', 'mpeg4', '-c:a', 'ac3',
                           '-c:s', 'srt']),
+    # sound and subtitles in two languages each, for Settings' preferred languages
+    'languages.mkv': (VIDEO + SOUND_48K + SOUND_48K + ['-i', 'embedded.srt', '-i', 'embedded.srt'],
+                      ['-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:s', '-map', '4:s', '-c:v', 'libx264',
+                       '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-c:s', 'srt', '-metadata:s:a:0', 'language=eng',
+                       '-metadata:s:a:1', 'language=jpn', '-metadata:s:s:0', 'language=eng',
+                       '-metadata:s:s:1', 'language=spa']),
 }
 SUBTITLES = '1\n00:00:01,000 --> 00:00:02,000\nHello\n'
 
@@ -91,6 +97,8 @@ def play(harness, folder, path, case, **env):
         elif line.startswith('software video: '):
             report['pictures'] = int(line.split()[2])
             report['last_picture'] = line.split()[-1]
+        elif line.startswith('audio track playing: '):
+            report['audio_playing'] = line[len('audio track playing: '):]
         elif line.startswith('audio tracks '):
             report['audio_tracks'] = int(line.split()[-1])
         elif line.startswith('clock '):
@@ -289,6 +297,20 @@ def main():
                 f.write(SUBTITLES)
             case, report = run('hi10p.mkv', 'software video subtitle file')
             check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
+
+        if 'languages.mkv' in made:
+            def shown_subtitle(report):
+                return next((line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line), None)
+
+            case, report = run('languages.mkv', 'no preferred languages')
+            check(case, 'English' in report.get('audio_playing', ''), f"the file's first sound track ({report.get('audio_playing')})")
+            check(case, 'English' in (shown_subtitle(report) or ''), f"the file's first subtitles ({shown_subtitle(report)})")
+            case, report = run('languages.mkv', 'preferred languages', HARNESS_AUDIO_LANGUAGE='jpn', HARNESS_SUBTITLE_LANGUAGE='spa')
+            check(case, 'Japanese' in report.get('audio_playing', ''), f"Japanese sound ({report.get('audio_playing')})")
+            check(case, 'Spanish' in (shown_subtitle(report) or ''), f'Spanish subtitles ({shown_subtitle(report)})')
+            case, report = run('languages.mkv', 'preferred languages the file lacks', HARNESS_AUDIO_LANGUAGE='kor', HARNESS_SUBTITLE_LANGUAGE='fre')
+            check(case, 'English' in report.get('audio_playing', ''), f"the file's choice instead ({report.get('audio_playing')})")
+            check(case, 'English' in (shown_subtitle(report) or ''), f"the file's choice instead ({shown_subtitle(report)})")
 
         if 'mpeg1-mp2.mpg' in made:
             case, report = run('mpeg1-mp2.mpg')

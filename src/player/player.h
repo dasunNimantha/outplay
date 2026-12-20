@@ -58,6 +58,8 @@ typedef struct {
     int64_t start_ms;    /* content time to start at (resume, or reopening for an audio switch) */
     int audio_stream;    /* stream index, or PLAYER_TRACK_DEFAULT */
     int subtitle_stream; /* stream index, PLAYER_TRACK_DEFAULT or PLAYER_TRACK_OFF */
+    /* With PLAYER_TRACK_DEFAULT: the track in this language (ISO 639-2) when the file has one. */
+    char audio_language[4], subtitle_language[4];
 } PlayerOptions;
 
 /* window_id: the exported video window the pipeline draws into. wake: called from other threads

@@ -24,11 +24,12 @@
 #include "gfx.h"
 #include "icons.h"
 #include "motion.h"
+#include "settings.h"
+#include "subtitle_draw.h"
 #include "theme.h"
 
 #define TAG "screen"
 #define NS_PER_MS 1000000LL
-#define SEEK_STEP_NS (30 * 1000 * NS_PER_MS)
 #define OSD_VISIBLE_MS 4000
 #define TOAST_VISIBLE_MS 6000
 /* Resume points are also saved while playing, so a crash or power cut loses at most this much. */
@@ -226,6 +227,13 @@ static void start_item(int index) {
     PlayerOptions options = {.start_ms = g.music ? 0 : resume_get(g.url), .audio_stream = PLAYER_TRACK_DEFAULT,
                              .subtitle_stream = PLAYER_TRACK_DEFAULT};
     resume_tracks(g.url, &options.audio_stream, &options.subtitle_stream);
+    /* a track picked for this file wins over Settings' languages */
+    const Settings *prefs = settings();
+    if (options.subtitle_stream == PLAYER_TRACK_DEFAULT && strcmp(prefs->subtitle_language, SUBTITLES_OFF) == 0)
+        options.subtitle_stream = PLAYER_TRACK_OFF;
+    else
+        snprintf(options.subtitle_language, sizeof options.subtitle_language, "%s", prefs->subtitle_language);
+    snprintf(options.audio_language, sizeof options.audio_language, "%s", prefs->audio_language);
     if (options.start_ms > 0) {
         char clock[32], toast[128];
         format_clock(options.start_ms * NS_PER_MS, clock, sizeof clock);
@@ -318,7 +326,13 @@ static void stop_player(void) {
     g.video_window[0] = 0;
 }
 
+/* ←/→ while a film plays: Settings → Playback */
+static int64_t seek_step_ns(void) { return (int64_t)settings()->seek_step_s * 1000 * NS_PER_MS; }
+
 static bool has_next(void) { return g.current + 1 < g.queue_count; }
+
+/* The next file plays by itself: always for an album, for films as Settings → Playback says. */
+static bool next_plays_on(void) { return has_next() && (g.status.video_width == 0 || settings()->up_next); }
 
 static void play_next(void) {
     save_resume_point();
@@ -366,8 +380,8 @@ static void show_osd(void) {
 
 /* ---- track menu */
 
-/* Subtitle size and timing apply to every file played this session. */
-static float g_subtitle_scale = 1.0f;
+/* Subtitle timing applies to every file played this session; their size and look are Settings
+   (Quick settings changes the same size). */
 static int g_subtitle_delay_ms;
 /* Sleep timer: the TV turns off when this file ends. */
 static bool g_sleep_after_file;
@@ -463,7 +477,9 @@ static void adjust_row(int direction) {
     const MenuRow *row = &g.menu_rows[g.menu_focus];
     switch (row->kind) {
     case MENU_SUBTITLE_SIZE:
-        g_subtitle_scale = CLAMP(g_subtitle_scale + direction * 0.1f, 0.6f, 2.0f);
+        settings()->subtitle_scale =
+            CLAMP(settings()->subtitle_scale + direction * SUBTITLE_SCALE_STEP, SUBTITLE_SCALE_MIN, SUBTITLE_SCALE_MAX);
+        settings_save();
         break;
     case MENU_SUBTITLE_DELAY:
         g_subtitle_delay_ms = CLAMP(g_subtitle_delay_ms + direction * SUBTITLE_DELAY_STEP_MS, -SUBTITLE_DELAY_LIMIT_MS,
@@ -602,8 +618,8 @@ bool player_screen_key(const KeyPress *kp) {
     }
     if (g.menu_open && menu_key(kp)) return true;
     switch (kp->key) {
-    case K_LEFT: player_seek_relative(g.player, -SEEK_STEP_NS), show_osd(); break;
-    case K_RIGHT: player_seek_relative(g.player, SEEK_STEP_NS), show_osd(); break;
+    case K_LEFT: player_seek_relative(g.player, -seek_step_ns()), show_osd(); break;
+    case K_RIGHT: player_seek_relative(g.player, seek_step_ns()), show_osd(); break;
     case K_OK:
     case K_PLAYPAUSE:
     case K_PLAY:
@@ -854,11 +870,11 @@ int player_screen_tick(void) {
     if (g.status.state != PLAYER_ENDED) g.ended_ms = 0; /* played again from the end */
     /* nothing plays on the TV's video pipeline for music or video decoded here, so its screen saver would come on */
     tv_keep_screen_on((g.music || g.status.software_video) && g.status.state == PLAYER_PLAYING && !g.status.paused);
-    if (g.status.state == PLAYER_ENDED && !g.music && !has_next() && !g.ended_ms) {
+    if (g.status.state == PLAYER_ENDED && !g.music && !next_plays_on() && !g.ended_ms) {
         save_resume_point(); /* finished: forgets this file's resume point */
         g.ended_ms = mono_ms();
     }
-    if (g.status.state == PLAYER_ENDED && has_next() && !g.up_next_deadline_ms) {
+    if (g.status.state == PLAYER_ENDED && next_plays_on() && !g.up_next_deadline_ms) {
         save_resume_point(); /* finished: forgets this file's resume point */
         /* an album plays on at once; a film's next episode waits a moment to be stopped */
         g.up_next_deadline_ms = mono_ms() + (g.status.video_width == 0 ? 0 : UP_NEXT_COUNTDOWN_MS);
@@ -923,31 +939,19 @@ static void draw_subtitle_images(ShownSubtitle *shown, float lift) {
         const Tex *tex = &shown->textures[i];
         float x = video.x + image->x * scale_x, y = video.y + image->y * scale_y;
         float w = image->w * scale_x, h = image->h * scale_y;
-        x = anchor_x + (x - anchor_x) * g_subtitle_scale;
-        y = anchor_y + (y - anchor_y) * g_subtitle_scale;
-        gfx_image(tex, 0, 0, (float)tex->w, (float)tex->h, x, y - lift, w * g_subtitle_scale, h * g_subtitle_scale, COLOR_TEXT, 0);
+        float scale = settings()->subtitle_scale;
+        x = anchor_x + (x - anchor_x) * scale;
+        y = anchor_y + (y - anchor_y) * scale;
+        gfx_image(tex, 0, 0, (float)tex->w, (float)tex->h, x, y - lift, w * scale, h * scale, COLOR_TEXT, 0);
     }
 }
 
-static void draw_subtitle_text(const char *text, float bottom) {
-    const float size = 52 * g_subtitle_scale, max_w = UI_W - 320, line_gap = 6;
-    int lines = 1;
-    for (const char *s = text; *s; s++) lines += *s == '\n';
-    float height = lines * (text_line_height(FONT_SUBTITLE, size) + line_gap);
-    float y = bottom - height;
-    /* An outline drawn as offset copies keeps the text readable on bright pictures. */
-    static const float OFFSETS[8][2] = {{-3, 0}, {3, 0}, {0, -3}, {0, 3}, {-2, -2}, {2, -2}, {-2, 2}, {2, 2}};
-    for (int i = 0; i < 8; i++)
-        text_draw_wrapped(FONT_SUBTITLE, size, 160 + OFFSETS[i][0], y + OFFSETS[i][1], max_w, 4, line_gap, 1,
-                          HEX(0x000000E6), text);
-    text_draw_wrapped(FONT_SUBTITLE, size, 160, y, max_w, 4, line_gap, 1, COLOR_TEXT, text);
-}
 
 static void draw_subtitles(float lift) {
     SDL_Rect video = video_rect();
     for (int i = 0; i < g.shown_count; i++) {
         if (g.shown[i].item->image_count) draw_subtitle_images(&g.shown[i], lift);
-        else if (g.shown[i].item->text) draw_subtitle_text(g.shown[i].item->text, video.y + video.h * 0.92f - lift);
+        else if (g.shown[i].item->text) subtitle_text_draw(g.shown[i].item->text, 160, UI_W - 320, video.y + video.h * 0.92f - lift);
     }
 }
 
@@ -1217,7 +1221,7 @@ static void menu_row_text(const MenuRow *row, const char **title, char *value, s
         break;
     case MENU_SUBTITLE_SIZE:
         *title = "Subtitle size", *icon = ICON_TEXT_SIZE;
-        snprintf(value, size, "%d%%", (int)(g_subtitle_scale * 100 + 0.5f));
+        snprintf(value, size, "%d%%", (int)(settings()->subtitle_scale * 100 + 0.5f));
         break;
     case MENU_SUBTITLE_DELAY:
         *title = "Subtitle timing", *icon = ICON_TIMING;

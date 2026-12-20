@@ -42,6 +42,10 @@ int main(int argc, char **argv) {
     int64_t start_ms = env_ms("HARNESS_START_MS"), seek_to_ms = env_ms("HARNESS_SEEK_TO_MS");
     PlayerOptions options = {.start_ms = start_ms > 0 ? start_ms : 0, .audio_stream = PLAYER_TRACK_DEFAULT,
                              .subtitle_stream = PLAYER_TRACK_DEFAULT};
+    /* Settings → languages, as the UI passes them */
+    const char *audio_language = getenv("HARNESS_AUDIO_LANGUAGE"), *subtitle_language = getenv("HARNESS_SUBTITLE_LANGUAGE");
+    if (audio_language) snprintf(options.audio_language, sizeof options.audio_language, "%s", audio_language);
+    if (subtitle_language) snprintf(options.subtitle_language, sizeof options.subtitle_language, "%s", subtitle_language);
     Player *player = player_open(argv[1], &options, "harness", "window", wake);
     PlayerStatus status;
     int playing_ms = 0, pictures_shown = 0;
@@ -75,6 +79,7 @@ int main(int argc, char **argv) {
     if (status.software_video) printf("software video: %d pictures shown, the last %08x\n", pictures_shown, last_picture_checksum);
     if (status.state == PLAYER_FAILED) printf("error: %s\n", status.error);
     printf("audio tracks %d\n", status.audio_track_count);
+    if (status.audio_track_current >= 0) printf("audio track playing: %s\n", status.audio_tracks[status.audio_track_current].label);
     for (int i = 0; i < status.subtitle_track_count; i++)
         printf("subtitle track %d%s: %s\n", i, i == status.subtitle_track_current ? " (shown)" : "", status.subtitle_tracks[i].label);
     SubtitleItem *items = NULL;
