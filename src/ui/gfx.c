@@ -723,7 +723,8 @@ static bool import_frame(ImportedFrame *frame, int fd, size_t luma_offset, size_
         return false;
     }
     p_glGenTextures(2, frame->textures);
-    while (g_import.get_error() != GL_NO_ERROR_) {}
+    /* errors left from earlier calls; bounded, as a lost context reports one forever */
+    for (int i = 0; i < 16 && g_import.get_error() != GL_NO_ERROR_; i++) {}
     for (int i = 0; i < 2; i++) {
         p_glBindTexture(GL_TEXTURE_2D, frame->textures[i]);
         g_import.image_target_texture(GL_TEXTURE_2D, frame->images[i]);

@@ -10,8 +10,10 @@
 /* a third of a second at 24 fps, to ride out pictures that take longer to decode */
 #define VIDEO_FRAME_COUNT 8
 
-/* RETIRED: was on screen until the last new picture; kept one picture longer, as the GPU may still be
-   drawing from it (frames in GPU memory are drawn without a copy). */
+/* RETIRED: was on screen; kept for VIDEO_FRAME_RETIRED_PICTURES more pictures, as the GPU may still be
+   drawing from it (frames in GPU memory are drawn without a copy, and the GPU can run a frame or two
+   behind the CPU). */
+#define VIDEO_FRAME_RETIRED_PICTURES 2
 typedef enum { VIDEO_FRAME_FREE, VIDEO_FRAME_READY, VIDEO_FRAME_SHOWN, VIDEO_FRAME_RETIRED } VideoFrameState;
 
 typedef struct {
@@ -19,6 +21,7 @@ typedef struct {
     uint8_t *chroma; /* width/2 x height/2 interleaved U, V */
     int64_t pts_ns;
     VideoFrameState state;
+    int retired_pictures; /* new pictures shown since it went RETIRED */
 } VideoFrame;
 
 typedef struct {
