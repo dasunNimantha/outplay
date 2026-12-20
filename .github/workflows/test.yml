@@ -1,0 +1,33 @@
+# Host tests on every push and pull request: the unit tests, and the real player playing generated
+# clips of each supported kind against a stand-in for the TV's pipeline (tests/regression.py).
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # ffmpeg makes the test clips; the -dev packages build the player harness and the preview
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config ffmpeg libavformat-dev libavcodec-dev \
+            libavutil-dev libswresample-dev libswscale-dev libsdl2-dev
+
+      - name: libsmb2 and libnfs
+        run: tools/build-deps.sh host
+
+      - name: Build
+        run: |
+          cmake -B build-host -S .
+          cmake --build build-host -j"$(nproc)"
+
+      - name: Tests
+        run: cd build-host && ctest --output-on-failure

@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Plays generated clips of each supported kind through the real player (build-host/player_harness,
+against tests/fake_pipeline.c) and checks what it sends the TV and what it reports.
+
+    python3 tests/regression.py build-host/player_harness
+
+The clips are made with the ffmpeg command (the encoders Ubuntu's ffmpeg has). Exit code 77 (ctest's
+"skipped") when there is no ffmpeg."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SKIPPED = 77
+CLIP_SECONDS = 3
+CLOCK_TOLERANCE_MS = 300
+STATE_ENDED, STATE_FAILED = 2, 3
+
+VIDEO = ['-f', 'lavfi', '-i', f'testsrc2=size=640x360:rate=25:duration={CLIP_SECONDS}']
+SOUND_48K = ['-f', 'lavfi', '-i', f'sine=frequency=440:sample_rate=48000:duration={CLIP_SECONDS}']
+SOUND_44K = ['-f', 'lavfi', '-i', f'sine=frequency=440:sample_rate=44100:duration={CLIP_SECONDS}']
+
+# name: ffmpeg arguments after the inputs. Each needs the encoders it names.
+CLIPS = {
+    'h264-aac.mkv': (VIDEO + SOUND_48K, ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2']),
+    'hevc-ac3.mkv': (VIDEO + SOUND_48K, ['-c:v', 'libx265', '-x265-params', 'log-level=error', '-c:a', 'ac3', '-ac', '6']),
+    'vp9-opus.webm': (VIDEO + SOUND_48K, ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-c:a', 'libopus']),
+    'h264-dts.mkv': (VIDEO + SOUND_48K, ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'dca', '-strict', '-2', '-ac', '6']),
+    'h264-mp3.mp4': (VIDEO + SOUND_44K, ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame']),
+    'song.mp3': (SOUND_44K, ['-c:a', 'libmp3lame']),
+    'xvid.avi': (VIDEO + SOUND_44K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-c:a', 'libmp3lame']),
+    'dvd.mpg': (VIDEO + SOUND_48K, ['-c:v', 'mpeg2video', '-c:a', 'ac3']),
+    'mjpeg.avi': (VIDEO + SOUND_44K, ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-c:a', 'pcm_s16le']),
+    'mpeg1-mp2.mpg': (VIDEO + SOUND_44K, ['-c:v', 'mpeg1video', '-c:a', 'mp2']),
+    # two sound tracks and a subtitle track in the file
+    'mpeg4-tracks.mkv': (VIDEO + SOUND_48K + SOUND_48K + ['-i', 'embedded.srt'],
+                         ['-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:s', '-c:v', 'mpeg4', '-c:a', 'ac3',
+                          '-c:s', 'srt']),
+}
+SUBTITLES = '1\n00:00:01,000 --> 00:00:02,000\nHello\n'
+
+failures = []
+
+
+def check(case, condition, what):
+    if not condition:
+        failures.append(f'{case}: {what}')
+        print(f'  FAIL {what}')
+
+
+def make_clips(ffmpeg, folder):
+    with open(os.path.join(folder, 'embedded.srt'), 'w') as f:
+        f.write(SUBTITLES)
+    made = set()
+    for name, (inputs, outputs) in CLIPS.items():
+        result = subprocess.run([ffmpeg, '-v', 'error', '-y', *inputs, *outputs, name], cwd=folder,
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            made.add(name)
+        else:
+            print(f'skipping {name}: ffmpeg could not make it ({result.stderr.strip()[:120]})')
+    return made
+
+
+def play(harness, folder, path, case, **env):
+    payload_path = os.path.join(folder, case + '.load.json')
+    audio_path = os.path.join(folder, case + '.audio')
+    for leftover in (payload_path, audio_path, audio_path + '.pts'):
+        if os.path.exists(leftover):
+            os.remove(leftover)
+    # music plays through SDL off the TV: the dummy driver works without a sound card (CI)
+    run_env = dict(os.environ, SDL_AUDIODRIVER=os.environ.get('SDL_AUDIODRIVER', 'dummy'), FAKE_PIPELINE_PAYLOAD=payload_path, FAKE_PIPELINE_AUDIO=audio_path,
+                   FAKE_MEDIA_SERVER_DURATION_MS=str(CLIP_SECONDS * 1000), **{k: str(v) for k, v in env.items()})
+    result = subprocess.run([harness, path], env=run_env, capture_output=True, text=True, timeout=90)
+    report = {'output': result.stdout, 'lines': result.stdout.splitlines(), 'payload': None, 'audio': b'', 'pts': []}
+    for line in report['lines']:
+        if line.startswith('state '):
+            report['state'] = int(line.split()[1].rstrip(','))
+        elif line.startswith('error: '):
+            report['error'] = line[len('error: '):]
+        elif line.startswith('video: '):
+            report['video'] = line[len('video: '):]
+        elif line.startswith('audio tracks '):
+            report['audio_tracks'] = int(line.split()[-1])
+        elif line.startswith('clock '):
+            label, numbers = line[len('clock '):].split(': ')
+            player, actual = (int(part.split()[1]) for part in numbers.split(', '))
+            report.setdefault('clocks', {})[label] = (player, actual)
+    if os.path.exists(payload_path):
+        with open(payload_path) as f:
+            report['payload'] = json.load(f)
+    if os.path.exists(audio_path):
+        with open(audio_path, 'rb') as f:
+            report['audio'] = f.read()
+    if os.path.exists(audio_path + '.pts'):
+        with open(audio_path + '.pts') as f:
+            report['pts'] = [int(line.split()[0]) for line in f if line.strip()]
+    return report
+
+
+def bufferstream_codecs(payload):
+    option = payload['args'][0]['option']
+    return payload['args'][0]['mediaTransportType'], option['externalStreamingInfo']['contents']['codec']
+
+
+def check_bufferstream(case, report, video, audio):
+    check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
+    check(case, report['payload'] is not None, 'loads the pipeline')
+    if report['payload']:
+        transport, codecs = bufferstream_codecs(report['payload'])
+        check(case, transport == 'BUFFERSTREAM', f'fed as BUFFERSTREAM, not {transport}')
+        check(case, codecs.get('video') == video, f"video codec {video}, not {codecs.get('video')}")
+        check(case, codecs.get('audio') == audio, f"audio codec {audio}, not {codecs.get('audio')}")
+
+
+def check_media_server(case, report, video):
+    check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
+    payload = report['payload']
+    check(case, payload is not None and isinstance(payload['args'][0], str), 'loads the file through the media server')
+    if payload and isinstance(payload['args'][0], str):
+        check(case, payload['args'][0].startswith('file:///'), f"a file URI: {payload['args'][0]}")
+        check(case, 'windowId' in payload['args'][1]['option'], 'passes the video window')
+    check(case, report.get('video') == video, f"reports {video} video, not {report.get('video')}")
+    check(case, not report['audio'], 'feeds nothing')
+
+
+def check_clock(case, report, label):
+    clock = report.get('clocks', {}).get(label)
+    check(case, clock is not None, f'a clock reading {label}')
+    if clock:
+        player, actual = clock
+        check(case, abs(player - actual) <= CLOCK_TOLERANCE_MS, f'clock {label}: player {player} ms, real {actual} ms')
+    return clock
+
+
+def main():
+    if len(sys.argv) < 2 or not os.access(sys.argv[1], os.X_OK):
+        print('usage: regression.py path/to/player_harness')
+        return SKIPPED
+    harness = os.path.abspath(sys.argv[1])
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        print('no ffmpeg command: skipped')
+        return SKIPPED
+    folder = tempfile.mkdtemp(prefix='outplay-regression-')
+    try:
+        made = make_clips(ffmpeg, folder)
+
+        def run(name, case=None, **env):
+            case = case or name
+            print(f'{case}')
+            return case, play(harness, folder, os.path.join(folder, name), case, **env)
+
+        # The hardware route: what the pipeline is told, and the audio it gets.
+        for name, video, audio in [('h264-aac.mkv', 'H264', 'AAC'), ('hevc-ac3.mkv', 'H265', 'AC3'),
+                                   ('vp9-opus.webm', 'VP9', 'OPUS'), ('h264-mp3.mp4', 'H264', 'MP3')]:
+            if name in made:
+                case, report = run(name)
+                check_bufferstream(case, report, video, audio)
+
+        if 'h264-dts.mkv' in made:
+            case, report = run('h264-dts.mkv')
+            check_bufferstream(case, report, 'H264', 'AC3')
+            check(case, 'reencoded 1' in report['output'], 'DTS is re-encoded')
+            check(case, report['audio'][:2] == b'\x0b\x77', 'the audio fed is AC3 (sync word 0B77)')
+            gaps = [b - a for a, b in zip(report['pts'], report['pts'][1:])]
+            check(case, gaps and all(0 < gap <= 100_000_000 for gap in gaps), 'AC3 timestamps rise with no gap over 100 ms')
+
+        if 'h264-aac.mkv' in made:
+            with open(os.path.join(folder, 'h264-aac.en.srt'), 'w') as f:
+                f.write(SUBTITLES)
+            case, report = run('h264-aac.mkv', 'subtitle file')
+            check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
+            check(case, '1.000-2.000 s Hello' in report['output'], 'queues its line at 1-2 s')
+
+        if 'song.mp3' in made:
+            case, report = run('song.mp3')
+            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+            check(case, 'decoded by Outplay' in report['output'], 'music is decoded in the app')
+
+        if 'h264-aac.mkv' in made:
+            case, report = run('h264-aac.mkv', 'no picture', FAKE_PIPELINE_NO_PICTURE=1)
+            check(case, report.get('state') == STATE_FAILED and 'no picture' in report.get('error', ''),
+                  f"a silent decoder is reported ({report.get('error')})")
+
+        # The media server route: older formats in local files.
+        for name, video in [('xvid.avi', 'MPEG-4'), ('dvd.mpg', 'MPEG-2'), ('mjpeg.avi', 'MJPEG')]:
+            if name in made:
+                case, report = run(name)
+                check_media_server(case, report, video)
+                check_clock(case, report, 'after start')
+
+        if 'xvid.avi' in made:
+            odd_folder = os.path.join(folder, 'Old films')
+            os.makedirs(odd_folder, exist_ok=True)
+            odd_path = os.path.join(odd_folder, 'Ça va #1.avi')
+            shutil.copy(os.path.join(folder, 'xvid.avi'), odd_path)
+            print('odd file name')
+            report = play(harness, folder, odd_path, 'odd-name')
+            uri = (report['payload'] or {'args': ['']})['args'][0]
+            check('odd file name', uri.endswith('/Old%20films/%C3%87a%20va%20%231.avi'), f'URI percent-encoded: {uri}')
+            check('odd file name', report.get('state') == STATE_ENDED, 'plays to the end')
+
+            case, report = run('xvid.avi', 'resume', HARNESS_START_MS=1500)
+            clock = check_clock(case, report, 'after start')
+            check(case, clock is not None and clock[1] >= 1500, 'starts at the resume point')
+
+            case, report = run('xvid.avi', 'seek', HARNESS_SEEK_TO_MS=2000)
+            clock = check_clock(case, report, 'after seek')
+            check(case, clock is not None and clock[1] >= 2000, 'the seek moved playback')
+
+            with open(os.path.join(folder, 'xvid.en.srt'), 'w') as f:
+                f.write(SUBTITLES)
+            case, report = run('xvid.avi', 'media server subtitle file')
+            check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
+
+        if 'mpeg4-tracks.mkv' in made:
+            with open(os.path.join(folder, 'mpeg4-tracks.en.srt'), 'w') as f:
+                f.write(SUBTITLES)
+            case, report = run('mpeg4-tracks.mkv', 'media server tracks')
+            check(case, report.get('audio_tracks') == 1, f"offers only the first sound track ({report.get('audio_tracks')})")
+            subtitle_lines = [line for line in report['lines'] if line.startswith('subtitle track')]
+            check(case, len(subtitle_lines) == 1 and 'file' in subtitle_lines[0], f'offers only the subtitle file: {subtitle_lines}')
+            check(case, subtitle_lines and '(shown)' in subtitle_lines[0], 'shows it in place of the track in the file')
+
+        if 'mpeg1-mp2.mpg' in made:
+            case, report = run('mpeg1-mp2.mpg')
+            check(case, report.get('state') == STATE_FAILED and 'MP2' in report.get('error', ''),
+                  f"MP2 sound is refused with a reason ({report.get('error')})")
+            check(case, report['payload'] is None, 'nothing is loaded')
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+    if failures:
+        print(f'\n{len(failures)} check(s) failed:')
+        for failure in failures:
+            print(f'  {failure}')
+        return 1
+    print('\nplayer regression checks passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

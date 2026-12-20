@@ -213,6 +213,15 @@ resume points):
 cmake -B build-host && cmake --build build-host && ctest --test-dir build-host
 ```
 
+With FFmpeg's development packages and the `ffmpeg` command installed, ctest also runs
+`tests/regression.py`. It makes short clips of each supported kind and plays them through the real
+player against a stand-in for the TV's pipeline:
+- H.264, HEVC, VP9, DTS re-encoded to AC3, MP3 music and subtitle files on the hardware route;
+- DivX/XviD, MPEG-2 and MJPEG through the TV's media server, including resume and seeking;
+- the MP2 refusal.
+
+GitHub Actions runs the same tests on every push and pull request.
+
 ## Testing on the TV
 
 `tools/tv.sh` drives the installed app over SSH. Check first that nobody is watching the TV.
