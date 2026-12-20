@@ -9,12 +9,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../core/gpu_memory.h"
 #include "../core/util.h"
 #include "video_helper_protocol.h"
 
@@ -58,6 +60,8 @@ struct VideoDecoder {
     bool remote;
     pid_t helper_pid;
     int socket_fd;
+    int frames_fd; /* the frames' shared memory: a dma-buf in GPU memory, or a memfd; -1 */
+    bool frames_in_gpu_memory;
     uint8_t *shared_frames;
     size_t shared_bytes;
     bool remote_has_output; /* a packet was sent: pictures, then VH_WANTS_INPUT, are due */
@@ -207,29 +211,13 @@ static int move_high(int fd) {
 }
 
 static bool open_remote(VideoDecoder *d, const char *helper_path) {
-    size_t frame_bytes = video_frame_bytes(d->par->width, d->par->height);
-    d->shared_bytes = frame_bytes * VIDEO_FRAME_COUNT;
-    int frames_fd = move_high(make_shared_memory(d->shared_bytes));
-    if (frames_fd < 0) {
-        LOGI(TAG, "decoder helper: no shared memory (%s)", strerror(errno));
-        return false;
-    }
-    void *mapped = mmap(NULL, d->shared_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, frames_fd, 0);
-    if (mapped == MAP_FAILED) {
-        close(frames_fd);
-        return false;
-    }
-    d->shared_frames = mapped;
     int sockets[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
-        close(frames_fd);
-        return false;
-    }
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) return false;
     sockets[0] = move_high(sockets[0]), sockets[1] = move_high(sockets[1]);
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, sockets[1], VIDEO_HELPER_SOCKET_FD);
-    posix_spawn_file_actions_adddup2(&actions, frames_fd, VIDEO_HELPER_FRAMES_FD);
+    posix_spawn_file_actions_adddup2(&actions, d->frames_fd, VIDEO_HELPER_FRAMES_FD);
     /* glibc before 2.24 forks (copying this large process) unless asked for vfork */
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
@@ -243,7 +231,6 @@ static bool open_remote(VideoDecoder *d, const char *helper_path) {
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attributes);
     close(sockets[1]);
-    close(frames_fd); /* the mapping and the helper's copy keep it */
     d->socket_fd = sockets[0];
     if (spawned != 0) {
         LOGI(TAG, "decoder helper didn't start: %s", strerror(spawned));
@@ -275,11 +262,45 @@ static bool open_remote(VideoDecoder *d, const char *helper_path) {
 
 /* ---- either */
 
+/* The GPU takes rows (luma, and chroma at half as many texels) at a multiple of 64 bytes. */
+#define GPU_ROW_ALIGNMENT 64
+
+static bool map_shared_frames(VideoDecoder *d, int fd) {
+    void *mapped = mmap(NULL, d->shared_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mapped == MAP_FAILED) {
+        LOGI(TAG, "shared memory for the pictures: %s", strerror(errno));
+        close(fd);
+        return false;
+    }
+    d->frames_fd = fd;
+    d->shared_frames = mapped;
+    return true;
+}
+
+/* Memory for the frames that the helper and the GPU can share: GPU memory when asked for and the
+   width suits the GPU's row alignment, else a memfd when there is a helper to share it with. */
+static void allocate_shared_frames(VideoDecoder *d, bool gpu_memory, bool for_helper) {
+    d->shared_bytes = video_frame_layout(d->par->width, d->par->height, VIDEO_FRAME_COUNT).total_bytes;
+    if (gpu_memory && d->frames->width % GPU_ROW_ALIGNMENT == 0) {
+        int fd = move_high(gpu_memory_allocate(d->shared_bytes));
+        if (fd < 0) LOGI(TAG, "no GPU memory for the pictures (%s): they are copied", strerror(errno));
+        d->frames_in_gpu_memory = fd >= 0 && map_shared_frames(d, fd);
+    } else if (gpu_memory) {
+        LOGI(TAG, "%d pixels wide isn't a whole number of the GPU's rows: pictures are copied", d->frames->width);
+    }
+    if (!d->frames_in_gpu_memory && for_helper) {
+        int fd = move_high(make_shared_memory(d->shared_bytes));
+        if (fd >= 0) map_shared_frames(d, fd);
+    }
+}
+
 VideoDecoder *video_decoder_open(const AVCodecParameters *par, AVRational time_base, int threads,
-                                 const char *helper_path, VideoFrameQueue *frames, const volatile int *stop) {
+                                 const char *helper_path, bool gpu_memory, VideoFrameQueue *frames,
+                                 const volatile int *stop) {
     VideoDecoder *d = calloc(1, sizeof *d);
     if (!d) return NULL;
     d->socket_fd = -1;
+    d->frames_fd = -1;
     d->stop = stop;
     d->time_base = time_base;
     d->threads = threads;
@@ -289,24 +310,29 @@ VideoDecoder *video_decoder_open(const AVCodecParameters *par, AVRational time_b
         video_decoder_close(d);
         return NULL;
     }
-    /* The frames: shared with the helper, so its pictures need no copying; set up first, as their
-       size goes to the helper. */
+    /* The frames: shared with the helper and the GPU, so pictures are written once and never copied;
+       set up first, as their size goes to the helper. */
     frames->width = par->width & ~1, frames->height = par->height & ~1;
-    bool remote = helper_path && open_remote(d, helper_path);
-    if (!remote && d->shared_frames) {
+    allocate_shared_frames(d, gpu_memory, helper_path != NULL);
+    bool remote = helper_path && d->frames_fd >= 0 && open_remote(d, helper_path);
+    if (!remote && !d->frames_in_gpu_memory && d->shared_frames) { /* a memfd only the helper needed */
         munmap(d->shared_frames, d->shared_bytes);
         d->shared_frames = NULL;
+        close(d->frames_fd);
+        d->frames_fd = -1;
     }
     d->frames_ready = video_frames_init(frames, par->width, par->height, d->shared_frames);
     if (!d->frames_ready) {
         video_decoder_close(d);
         return NULL;
     }
+    if (d->frames_in_gpu_memory) frames->gpu_buffer_fd = d->frames_fd;
     if (!remote && !open_local(d)) {
         video_decoder_close(d);
         return NULL;
     }
-    LOGI(TAG, "decoding in %s", d->description);
+    LOGI(TAG, "decoding in %s; pictures in %s", d->description,
+         d->frames_in_gpu_memory ? "GPU memory" : d->shared_frames ? "shared memory" : "this process's memory");
     return d;
 }
 
@@ -441,6 +467,7 @@ void video_decoder_close(VideoDecoder *d) {
     video_decoder_stop(d);
     if (d->frames_ready) video_frames_destroy(d->frames);
     if (d->shared_frames) munmap(d->shared_frames, d->shared_bytes);
+    if (d->frames_fd >= 0) close(d->frames_fd);
     avcodec_parameters_free(&d->par);
     free(d);
 }

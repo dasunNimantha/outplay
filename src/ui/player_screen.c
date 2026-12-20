@@ -147,11 +147,13 @@ static void show_toast(const char *text) {
 
 static void format_clock(int64_t ns, char *out, size_t size);
 
-static void start_player(const PlayerOptions *options) {
+static void start_player(const PlayerOptions *requested) {
+    PlayerOptions options = *requested;
+    options.frames_in_gpu_memory = gfx_video_import_supported();
     platform_create_video_window(g.video_window, sizeof g.video_window);
     g.window_placed = false;
     memset(&g.status, 0, sizeof g.status);
-    g.player = player_open(g.url, options, g.app_id, g.video_window, g.wake);
+    g.player = player_open(g.url, &options, g.app_id, g.video_window, g.wake);
 }
 
 /* Lyrics are read off the UI thread: the .lrc can be on a share that answers slowly, or not at all. */
@@ -316,6 +318,7 @@ static void stop_player(void) {
     free_shown();
     subtitle_list_free(g.subtitles);
     g.subtitles = NULL;
+    gfx_video_forget(); /* the GPU's hold on the pictures' memory, before the player frees it */
     player_close(g.player);
     g.player = NULL;
     platform_park_video_window(g.video_window);
@@ -902,6 +905,11 @@ static void draw_software_video(void) {
     bool is_new;
     if (!player_video_frame(g.player, &luma, &chroma, &width, &height, &is_new)) return;
     SDL_Rect r = video_rect();
+    int buffer_fd;
+    size_t luma_offset, chroma_offset;
+    if (player_video_frame_buffer(g.player, &buffer_fd, &luma_offset, &chroma_offset) &&
+        gfx_video_nv12_buffer(buffer_fd, luma_offset, chroma_offset, width, height, r.x, r.y, r.w, r.h))
+        return;
     gfx_video_nv12(is_new ? luma : NULL, chroma, width, height, r.x, r.y, r.w, r.h);
 }
 

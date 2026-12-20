@@ -3,6 +3,7 @@
  * video (and the audio it supports), audio it doesn't support is decoded here and fed as PCM, and
  * subtitles are decoded here for the UI to draw over the video. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "subtitles.h"
@@ -62,6 +63,8 @@ typedef struct {
     /* With PLAYER_TRACK_DEFAULT: the track in this language (ISO 639-2) when the file has one. For
        subtitles, PLAYER_SUBTITLES_FORCED_ONLY shows only a forced track (lines in another language). */
     char audio_language[4], subtitle_language[4];
+    /* software-decoded pictures in GPU memory, drawn without a copy (gfx_video_import_supported) */
+    bool frames_in_gpu_memory;
 } PlayerOptions;
 
 /* window_id: the exported video window the pipeline draws into. wake: called from other threads
@@ -92,3 +95,6 @@ void player_close(Player *p);
    when it changed since the last call. */
 bool player_video_frame_due(Player *p);
 bool player_video_frame(Player *p, const uint8_t **luma, const uint8_t **chroma, int *width, int *height, bool *is_new);
+/* Where the picture player_video_frame last gave lies in GPU memory (a dma-buf and its planes'
+   offsets: NV12, rows of `width` bytes); false when the pictures aren't in GPU memory. */
+bool player_video_frame_buffer(Player *p, int *fd, size_t *luma_offset, size_t *chroma_offset);

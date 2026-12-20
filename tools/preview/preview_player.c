@@ -136,3 +136,8 @@ bool player_video_frame(Player *p, const uint8_t **luma, const uint8_t **chroma,
     (void)p, (void)luma, (void)chroma, (void)width, (void)height, (void)is_new;
     return false;
 }
+
+bool player_video_frame_buffer(Player *p, int *fd, size_t *luma_offset, size_t *chroma_offset) {
+    (void)p, (void)fd, (void)luma_offset, (void)chroma_offset;
+    return false;
+}

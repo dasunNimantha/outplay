@@ -10,7 +10,9 @@
 /* a third of a second at 24 fps, to ride out pictures that take longer to decode */
 #define VIDEO_FRAME_COUNT 8
 
-typedef enum { VIDEO_FRAME_FREE, VIDEO_FRAME_READY, VIDEO_FRAME_SHOWN } VideoFrameState;
+/* RETIRED: was on screen until the last new picture; kept one picture longer, as the GPU may still be
+   drawing from it (frames in GPU memory are drawn without a copy). */
+typedef enum { VIDEO_FRAME_FREE, VIDEO_FRAME_READY, VIDEO_FRAME_SHOWN, VIDEO_FRAME_RETIRED } VideoFrameState;
 
 typedef struct {
     uint8_t *luma;   /* width x height */
@@ -27,11 +29,16 @@ typedef struct {
     long shown, dropped;
     uint8_t *memory; /* the frames, one after another */
     bool owns_memory;
+    int gpu_buffer_fd; /* memory is this dma-buf (the GPU can draw from it), or -1 */
 } VideoFrameQueue;
 
-/* One frame of NV12 at this size (rounded down to even). */
-size_t video_frame_bytes(int width, int height);
-/* memory: VIDEO_FRAME_COUNT frames' worth the queue doesn't own (shared with the decoder helper), or
+/* Where the frames lie in their memory, the same in Outplay and the decoder helper: each frame's
+   luma at slot_bytes * i, its chroma chroma_offset after that, rows of `width` bytes. */
+typedef struct {
+    size_t chroma_offset, slot_bytes, total_bytes;
+} VideoFrameLayout;
+VideoFrameLayout video_frame_layout(int width, int height, int slot_count);
+/* memory: video_frame_layout(...).total_bytes the queue doesn't own (shared with the decoder helper), or
    NULL to allocate its own. */
 bool video_frames_init(VideoFrameQueue *q, int width, int height, uint8_t *memory);
 void video_frames_destroy(VideoFrameQueue *q);
@@ -52,6 +59,11 @@ const VideoFrame *video_frames_pick(VideoFrameQueue *q, int64_t clock_ns, bool *
 void video_frames_count_dropped(VideoFrameQueue *q);
 /* Pictures decoded and waiting to be shown. */
 int video_frames_waiting(VideoFrameQueue *q);
+/* No frame is free for the decoder: as many pictures wait as can. */
+bool video_frames_full(VideoFrameQueue *q);
+/* Where the picture last picked lies in the dma-buf: false when the frames aren't in GPU memory, or
+   before the first. */
+bool video_frames_shown_buffer(VideoFrameQueue *q, int *fd, size_t *luma_offset, size_t *chroma_offset);
 
 /* 4:2:0 planar (8-bit, or 10-bit in 16-bit words) to NV12, rows of `width` bytes. */
 void video_frame_convert(const uint8_t *const planes[3], const int strides[3], bool ten_bit, int width, int height,

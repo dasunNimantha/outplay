@@ -8,15 +8,15 @@
  * versions (pixel formats) crosses.
  *
  * Over a stream socket (fd 3 in the helper): a VhHeader, then `size` bytes of payload. The pictures
- * are written into shared memory (fd 4 in the helper): slot_count frames of NV12, each
- * frame_width x frame_height luma bytes followed by frame_width x frame_height / 2 interleaved chroma.
+ * are written into shared memory (fd 4 in the helper): slot_count frames of NV12 where
+ * video_frame_layout (video_frames.h) puts them, rows of frame_width bytes.
  *
  * Lockstep, as FFmpeg's send/receive: after each VH_PACKET the helper offers each picture it can
  * now give with VH_PICTURE, waits for VH_CONVERT (answered with VH_CONVERTED once the slot is
  * written) or VH_SKIP, then ends with VH_WANTS_INPUT. VH_FLUSH and VH_DISCARD need no answer. */
 #include <stdint.h>
 
-#define VIDEO_HELPER_PROTOCOL 1
+#define VIDEO_HELPER_PROTOCOL 2 /* 2: frames laid out by video_frame_layout */
 #define VIDEO_HELPER_SOCKET_FD 3
 #define VIDEO_HELPER_FRAMES_FD 4
 

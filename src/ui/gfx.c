@@ -1,6 +1,11 @@
+#define _GNU_SOURCE /* RTLD_DEFAULT */
 #include "gfx.h"
 
+#include <dlfcn.h>
+#include <fcntl.h>
 #include <math.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_opengles2.h>
@@ -8,7 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../core/gpu_memory.h"
 #include "../core/util.h"
+#include "../player/video_frames.h"
 
 /* GL entry points through SDL so the same code links on desktop (Mesa GLES) and the TV. */
 #define GLFN(ret, name, args) static ret(GL_APIENTRY *p_##name) args;
@@ -173,7 +180,7 @@ static GLuint compile(GLenum type, const char *src) {
     return s;
 }
 
-static GLuint link(const char *vs, const char *fs) {
+static GLuint link_program(const char *vs, const char *fs) {
     GLuint p = p_glCreateProgram();
     p_glAttachShader(p, compile(GL_VERTEX_SHADER, vs));
     p_glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs));
@@ -195,11 +202,11 @@ static GLuint link(const char *vs, const char *fs) {
 
 bool gfx_init(void) {
     if (!load_gl()) return false;
-    g_progs[P_FULL] = link(VS, FS);
-    g_progs[P_FLAT] = link(VS_SIMPLE, FS_FLAT);
-    g_progs[P_TEXA] = link(VS_SIMPLE, FS_TEXA);
-    g_progs[P_TEXC] = link(VS_SIMPLE, FS_TEXC);
-    g_progs[P_GRAIN] = link(VS_SIMPLE, FS_GRAIN);
+    g_progs[P_FULL] = link_program(VS, FS);
+    g_progs[P_FLAT] = link_program(VS_SIMPLE, FS_FLAT);
+    g_progs[P_TEXA] = link_program(VS_SIMPLE, FS_TEXA);
+    g_progs[P_TEXC] = link_program(VS_SIMPLE, FS_TEXC);
+    g_progs[P_GRAIN] = link_program(VS_SIMPLE, FS_GRAIN);
     if (!g_progs[P_FULL]) return false;
     for (int i = 1; i < P_COUNT; i++)
         if (!g_progs[i]) g_progs[i] = g_progs[P_FULL]; /* the full shader draws everything */
@@ -587,13 +594,24 @@ static void upload_plane(GLuint texture, GLenum format, int w, int h, const uint
     else p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, pixels);
 }
 
+static void draw_video_quad(GLuint program, float x, float y, float dw, float dh) {
+    Vtx quad[6] = {{.x = x, .y = y, .u = 0, .v = 0},           {.x = x + dw, .y = y, .u = 1, .v = 0},
+                   {.x = x, .y = y + dh, .u = 0, .v = 1},      {.x = x + dw, .y = y, .u = 1, .v = 0},
+                   {.x = x + dw, .y = y + dh, .u = 1, .v = 1}, {.x = x, .y = y + dh, .u = 0, .v = 1}};
+    p_glUseProgram(program);
+    p_glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STREAM_DRAW);
+    p_glDrawArrays(GL_TRIANGLES, 0, 6);
+    p_glUseProgram(g_progs[g_cur_prog]);
+    p_glBindTexture(GL_TEXTURE_2D, g_cur_tex);
+}
+
 void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, float x, float y, float dw, float dh) {
     gfx_flush();
     if (g_video_prog_failed) return;
     if (!g_video_prog) {
-        g_video_prog = link(VS_VIDEO, FS_VIDEO);
+        g_video_prog = link_program(VS_VIDEO, FS_VIDEO);
         if (!g_video_prog) {
-            g_video_prog_failed = true; /* logged by link(); not retried every frame */
+            g_video_prog_failed = true; /* logged by link_program(); not retried every frame */
             p_glUseProgram(g_progs[g_cur_prog]);
             return;
         }
@@ -621,12 +639,178 @@ void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, fl
         p_glActiveTexture(GL_TEXTURE0);
         p_glBindTexture(GL_TEXTURE_2D, g_video_tex[0]);
     }
-    Vtx quad[6] = {{.x = x, .y = y, .u = 0, .v = 0},           {.x = x + dw, .y = y, .u = 1, .v = 0},
-                   {.x = x, .y = y + dh, .u = 0, .v = 1},      {.x = x + dw, .y = y, .u = 1, .v = 0},
-                   {.x = x + dw, .y = y + dh, .u = 1, .v = 1}, {.x = x, .y = y + dh, .u = 0, .v = 1}};
-    p_glUseProgram(g_video_prog);
-    p_glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STREAM_DRAW);
-    p_glDrawArrays(GL_TRIANGLES, 0, 6);
-    p_glUseProgram(g_progs[g_cur_prog]);
+    draw_video_quad(g_video_prog, x, y, dw, dh);
+}
+
+/* ---- pictures in GPU memory, drawn without a copy
+
+   The decoder writes NV12 into a dma-buf; each frame's two planes are imported as EGL images (luma
+   as R8, chroma as GR88: U in red, V in green) and bound as textures, once per frame. EGL is reached
+   through the library SDL already loaded, so nothing links against it. */
+
+typedef void *EGLDisplay;
+typedef void *EGLImage;
+typedef int32_t EGLint;
+#define EGL_NONE_ 0x3038
+#define EGL_EXTENSIONS_ 0x3055
+#define EGL_WIDTH_ 0x3057
+#define EGL_HEIGHT_ 0x3056
+#define EGL_LINUX_DMA_BUF_EXT_ 0x3270
+#define EGL_LINUX_DRM_FOURCC_EXT_ 0x3271
+#define EGL_DMA_BUF_PLANE0_FD_EXT_ 0x3272
+#define EGL_DMA_BUF_PLANE0_OFFSET_EXT_ 0x3273
+#define EGL_DMA_BUF_PLANE0_PITCH_EXT_ 0x3274
+#define FOURCC(a, b, c, d) ((EGLint)((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24)))
+#define DRM_FORMAT_R8_ FOURCC('R', '8', ' ', ' ')
+#define DRM_FORMAT_GR88_ FOURCC('G', 'R', '8', '8')
+#define GL_NO_ERROR_ 0
+
+static const char *FS_VIDEO_RG =
+    "precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; uniform sampler2D u_chroma;\n"
+    "void main() {\n"
+    "  float y = (texture2D(u_tex, v_uv).r - 0.0627) * 1.1644;\n"
+    "  vec2 c = texture2D(u_chroma, v_uv).rg - 0.5;\n"
+    "  gl_FragColor = vec4(y + 1.7927 * c.y, y - 0.2132 * c.x - 0.5329 * c.y, y + 2.1124 * c.x, 1.0);\n"
+    "}\n";
+
+static struct {
+    int tried; /* 0 not yet, 1 works, -1 doesn't */
+    EGLDisplay display;
+    EGLDisplay (*get_current_display)(void);
+    const char *(*query_string)(EGLDisplay, EGLint);
+    EGLImage (*create_image)(EGLDisplay, void *, unsigned, void *, const EGLint *);
+    unsigned (*destroy_image)(EGLDisplay, EGLImage);
+    void(GL_APIENTRY *image_target_texture)(GLenum, void *);
+    GLenum(GL_APIENTRY *get_error)(void);
+    GLuint program;
+} g_import;
+
+typedef struct {
+    int fd;
+    size_t offset;
+    int w, h;
+    EGLImage images[2];
+    GLuint textures[2];
+} ImportedFrame;
+
+#define MAX_IMPORTED_FRAMES 16
+static ImportedFrame g_imported[MAX_IMPORTED_FRAMES];
+static int g_imported_count;
+static bool g_import_failed; /* for this playback (until gfx_video_forget) */
+
+static EGLImage import_plane(int fd, size_t offset, EGLint fourcc, int w, int h, int pitch) {
+    const EGLint attributes[] = {EGL_WIDTH_, w, EGL_HEIGHT_, h, EGL_LINUX_DRM_FOURCC_EXT_, fourcc,
+                                 EGL_DMA_BUF_PLANE0_FD_EXT_, fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT_, (EGLint)offset,
+                                 EGL_DMA_BUF_PLANE0_PITCH_EXT_, pitch, EGL_NONE_};
+    return g_import.create_image(g_import.display, NULL, EGL_LINUX_DMA_BUF_EXT_, NULL, attributes);
+}
+
+static void forget_frame(ImportedFrame *frame) {
+    p_glDeleteTextures(2, frame->textures);
+    for (int i = 0; i < 2; i++)
+        if (frame->images[i]) g_import.destroy_image(g_import.display, frame->images[i]);
+    memset(frame, 0, sizeof *frame);
+}
+
+/* A frame's planes as textures; false when the GPU won't take them. */
+static bool import_frame(ImportedFrame *frame, int fd, size_t luma_offset, size_t chroma_offset, int w, int h) {
+    memset(frame, 0, sizeof *frame);
+    frame->fd = fd, frame->offset = luma_offset, frame->w = w, frame->h = h;
+    frame->images[0] = import_plane(fd, luma_offset, DRM_FORMAT_R8_, w, h, w);
+    frame->images[1] = import_plane(fd, chroma_offset, DRM_FORMAT_GR88_, w / 2, h / 2, w);
+    if (!frame->images[0] || !frame->images[1]) {
+        forget_frame(frame);
+        return false;
+    }
+    p_glGenTextures(2, frame->textures);
+    while (g_import.get_error() != GL_NO_ERROR_) {}
+    for (int i = 0; i < 2; i++) {
+        p_glBindTexture(GL_TEXTURE_2D, frame->textures[i]);
+        g_import.image_target_texture(GL_TEXTURE_2D, frame->images[i]);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    bool bound = g_import.get_error() == GL_NO_ERROR_;
     p_glBindTexture(GL_TEXTURE_2D, g_cur_tex);
+    if (!bound) forget_frame(frame);
+    return bound;
+}
+
+static bool load_import(void) {
+    g_import.get_current_display = (EGLDisplay(*)(void))dlsym(RTLD_DEFAULT, "eglGetCurrentDisplay");
+    g_import.query_string = (const char *(*)(EGLDisplay, EGLint))dlsym(RTLD_DEFAULT, "eglQueryString");
+    g_import.create_image = (EGLImage(*)(EGLDisplay, void *, unsigned, void *, const EGLint *))SDL_GL_GetProcAddress("eglCreateImageKHR");
+    g_import.destroy_image = (unsigned (*)(EGLDisplay, EGLImage))SDL_GL_GetProcAddress("eglDestroyImageKHR");
+    g_import.image_target_texture = (void(GL_APIENTRY *)(GLenum, void *))SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES");
+    g_import.get_error = (GLenum(GL_APIENTRY *)(void))SDL_GL_GetProcAddress("glGetError");
+    if (!g_import.get_current_display || !g_import.query_string || !g_import.create_image || !g_import.destroy_image ||
+        !g_import.image_target_texture || !g_import.get_error)
+        return false;
+    g_import.display = g_import.get_current_display();
+    const char *extensions = g_import.display ? g_import.query_string(g_import.display, EGL_EXTENSIONS_) : NULL;
+    return extensions && strstr(extensions, "EGL_EXT_image_dma_buf_import");
+}
+
+/* A small dma-buf from the heap the player uses, imported as a real frame would be. */
+static bool probe_import(void) {
+    VideoFrameLayout layout = video_frame_layout(64, 32, 1);
+    int fd = gpu_memory_allocate(layout.total_bytes);
+    if (fd < 0) return false;
+    ImportedFrame frame;
+    bool works = import_frame(&frame, fd, 0, layout.chroma_offset, 64, 32);
+    if (works) forget_frame(&frame);
+    close(fd);
+    return works;
+}
+
+bool gfx_video_import_supported(void) {
+    if (!g_import.tried) {
+        g_import.tried = load_import() && probe_import() ? 1 : -1;
+        if (g_import.tried > 0) {
+            g_import.program = link_program(VS_VIDEO, FS_VIDEO_RG);
+            if (!g_import.program) g_import.tried = -1;
+            else p_glUniform1i(p_glGetUniformLocation(g_import.program, "u_chroma"), 1);
+            p_glUseProgram(g_progs[g_cur_prog]);
+        }
+        LOGI("gfx", "pictures in GPU memory: %s", g_import.tried > 0 ? "drawn without a copy" : "not supported, copied");
+    }
+    return g_import.tried > 0;
+}
+
+bool gfx_video_nv12_buffer(int fd, size_t luma_offset, size_t chroma_offset, int w, int h, float x, float y, float dw,
+                           float dh) {
+    if (g_import_failed || !gfx_video_import_supported()) return false;
+    ImportedFrame *frame = NULL;
+    for (int i = 0; i < g_imported_count && !frame; i++)
+        if (g_imported[i].fd == fd && g_imported[i].offset == luma_offset && g_imported[i].w == w && g_imported[i].h == h)
+            frame = &g_imported[i];
+    if (!frame) {
+        if (g_imported_count == MAX_IMPORTED_FRAMES) {
+            for (int i = 0; i < g_imported_count; i++) forget_frame(&g_imported[i]);
+            g_imported_count = 0;
+        }
+        frame = &g_imported[g_imported_count];
+        if (!import_frame(frame, fd, luma_offset, chroma_offset, w, h)) {
+            /* not retried for this playback: each try costs two driver calls */
+            LOGI("gfx", "a %dx%d picture in GPU memory couldn't be imported: copied from here on", w, h);
+            g_import_failed = true;
+            return false;
+        }
+        g_imported_count++;
+    }
+    gfx_flush();
+    p_glActiveTexture(GL_TEXTURE1);
+    p_glBindTexture(GL_TEXTURE_2D, frame->textures[1]);
+    p_glActiveTexture(GL_TEXTURE0);
+    p_glBindTexture(GL_TEXTURE_2D, frame->textures[0]);
+    draw_video_quad(g_import.program, x, y, dw, dh);
+    return true;
+}
+
+void gfx_video_forget(void) {
+    for (int i = 0; i < g_imported_count; i++) forget_frame(&g_imported[i]);
+    g_imported_count = 0;
+    g_import_failed = false;
 }

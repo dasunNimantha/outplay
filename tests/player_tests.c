@@ -173,6 +173,29 @@ static void test_settings(void) {
     unlink(path);
 }
 
+static void test_video_frame_layout(void) {
+    /* 1080p: planes on pages, heights padded to the GPU's tiles, a guard after the last frame */
+    VideoFrameLayout layout = video_frame_layout(1920, 1080, 8);
+    CHECK(layout.chroma_offset % 4096 == 0 && layout.chroma_offset >= (size_t)1920 * 1088);
+    CHECK(layout.slot_bytes % 4096 == 0 && layout.slot_bytes >= layout.chroma_offset + (size_t)1920 * 544);
+    CHECK(layout.total_bytes >= layout.slot_bytes * 8 + 64 * 1024);
+    layout = video_frame_layout(1281, 721, 2); /* odd sizes round down to even */
+    CHECK(layout.chroma_offset >= (size_t)1280 * 736 && layout.slot_bytes >= layout.chroma_offset + (size_t)1280 * 368);
+}
+
+static void test_video_frames_full(void) {
+    VideoFrameQueue q;
+    CHECK(video_frames_init(&q, 64, 32, NULL));
+    int stop = 0;
+    CHECK(!video_frames_full(&q));
+    for (int i = 0; i < VIDEO_FRAME_COUNT; i++) video_frames_publish(&q, video_frames_acquire(&q, &stop), (i + 1) * 40);
+    CHECK(video_frames_full(&q));
+    bool is_new;
+    video_frames_pick(&q, 40, &is_new); /* one on screen, the rest waiting: still full */
+    CHECK(video_frames_full(&q));
+    video_frames_destroy(&q);
+}
+
 static void test_video_frame_queue(void) {
     VideoFrameQueue q;
     CHECK(video_frames_init(&q, 64, 37, NULL)); /* odd height rounds down */
@@ -198,6 +221,28 @@ static void test_video_frame_queue(void) {
     VideoFrame *frame = video_frames_acquire(&q, &stop);
     video_frames_release(&q, frame);
     CHECK(frame->state == VIDEO_FRAME_FREE);
+    /* copied pictures are free as soon as another is on screen */
+    VideoFrame *previous = (VideoFrame *)shown;
+    video_frames_publish(&q, video_frames_acquire(&q, &stop), 1020);
+    shown = video_frames_pick(&q, 1025, &is_new);
+    CHECK(is_new && shown->pts_ns == 1020 && previous->state == VIDEO_FRAME_FREE);
+    int fd;
+    size_t luma_offset, chroma_offset;
+    CHECK(!video_frames_shown_buffer(&q, &fd, &luma_offset, &chroma_offset)); /* not in GPU memory */
+    /* in GPU memory, a picture off screen is kept one picture longer (the GPU may still draw from it) */
+    q.gpu_buffer_fd = 7;
+    previous = (VideoFrame *)shown;
+    video_frames_publish(&q, video_frames_acquire(&q, &stop), 1040);
+    shown = video_frames_pick(&q, 1050, &is_new);
+    CHECK(is_new && shown->pts_ns == 1040 && previous->state == VIDEO_FRAME_RETIRED);
+    video_frames_drop_waiting(&q); /* a seek keeps it too */
+    CHECK(previous->state == VIDEO_FRAME_RETIRED);
+    video_frames_publish(&q, video_frames_acquire(&q, &stop), 1080);
+    shown = video_frames_pick(&q, 1090, &is_new);
+    CHECK(is_new && previous->state == VIDEO_FRAME_FREE);
+    CHECK(video_frames_shown_buffer(&q, &fd, &luma_offset, &chroma_offset) && fd == 7);
+    CHECK(luma_offset == (size_t)(shown->luma - q.memory) && chroma_offset == (size_t)(shown->chroma - q.memory));
+    q.gpu_buffer_fd = -1;
     video_frames_destroy(&q);
 }
 
@@ -266,6 +311,8 @@ int main(void) {
     test_media_server_route();
     test_video_frame_convert();
     test_settings();
+    test_video_frame_layout();
+    test_video_frames_full();
     test_video_frame_queue();
     test_palette_to_rgba();
     test_ass_to_plain();

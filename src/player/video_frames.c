@@ -9,22 +9,40 @@
 #define HAVE_NEON 1
 #endif
 
-size_t video_frame_bytes(int width, int height) {
-    return (size_t)(width & ~1) * (height & ~1) * 3 / 2;
+static size_t round_up(size_t value, size_t multiple) {
+    return (value + multiple - 1) / multiple * multiple;
+}
+
+/* The GPU may read rows past a plane's last one (its textures are laid out in tiles) and a little past
+   the buffer: each plane starts on a page, its height is padded to whole tiles, and a guard follows
+   the last frame. */
+#define LAYOUT_PAGE 4096
+#define LAYOUT_LUMA_ROWS 32
+#define LAYOUT_CHROMA_ROWS 16
+#define LAYOUT_GUARD (64 * 1024)
+
+VideoFrameLayout video_frame_layout(int width, int height, int slot_count) {
+    size_t row = (size_t)(width & ~1), rows = (size_t)(height & ~1);
+    VideoFrameLayout layout;
+    layout.chroma_offset = round_up(row * round_up(rows, LAYOUT_LUMA_ROWS), LAYOUT_PAGE);
+    layout.slot_bytes = round_up(layout.chroma_offset + row * round_up(rows / 2, LAYOUT_CHROMA_ROWS), LAYOUT_PAGE);
+    layout.total_bytes = layout.slot_bytes * (size_t)slot_count + LAYOUT_GUARD;
+    return layout;
 }
 
 bool video_frames_init(VideoFrameQueue *q, int width, int height, uint8_t *memory) {
     memset(q, 0, sizeof *q);
     q->width = width & ~1, q->height = height & ~1;
-    size_t frame_bytes = video_frame_bytes(width, height), luma_bytes = (size_t)q->width * q->height;
+    VideoFrameLayout layout = video_frame_layout(width, height, VIDEO_FRAME_COUNT);
     q->owns_memory = !memory;
-    q->memory = memory ? memory : malloc(frame_bytes * VIDEO_FRAME_COUNT);
+    q->gpu_buffer_fd = -1;
+    q->memory = memory ? memory : malloc(layout.total_bytes);
     if (!q->memory) return false;
     pthread_mutex_init(&q->lock, NULL);
     pthread_cond_init(&q->changed, NULL);
     for (int i = 0; i < VIDEO_FRAME_COUNT; i++) {
-        q->frames[i].luma = q->memory + frame_bytes * i;
-        q->frames[i].chroma = q->frames[i].luma + luma_bytes;
+        q->frames[i].luma = q->memory + layout.slot_bytes * i;
+        q->frames[i].chroma = q->frames[i].luma + layout.chroma_offset;
     }
     return true;
 }
@@ -102,8 +120,11 @@ const VideoFrame *video_frames_pick(VideoFrameQueue *q, int64_t clock_ns, bool *
         for (int i = 0; i < VIDEO_FRAME_COUNT; i++) {
             VideoFrame *frame = &q->frames[i];
             if (i == chosen) continue;
-            if (frame->state == VIDEO_FRAME_SHOWN) {
+            if (frame->state == VIDEO_FRAME_RETIRED) {
                 frame->state = VIDEO_FRAME_FREE;
+            } else if (frame->state == VIDEO_FRAME_SHOWN) {
+                /* copied pictures are done with once uploaded */
+                frame->state = q->gpu_buffer_fd >= 0 ? VIDEO_FRAME_RETIRED : VIDEO_FRAME_FREE;
             } else if (frame->state == VIDEO_FRAME_READY && frame->pts_ns < q->frames[chosen].pts_ns) {
                 frame->state = VIDEO_FRAME_FREE; /* its time passed while an older one was on screen */
                 q->dropped++;
@@ -118,6 +139,29 @@ const VideoFrame *video_frames_pick(VideoFrameQueue *q, int64_t clock_ns, bool *
         if (q->frames[i].state == VIDEO_FRAME_SHOWN) shown = &q->frames[i];
     pthread_mutex_unlock(&q->lock);
     return shown;
+}
+
+bool video_frames_full(VideoFrameQueue *q) {
+    pthread_mutex_lock(&q->lock);
+    bool full = true;
+    for (int i = 0; i < VIDEO_FRAME_COUNT; i++)
+        if (q->frames[i].state == VIDEO_FRAME_FREE) full = false;
+    pthread_mutex_unlock(&q->lock);
+    return full;
+}
+
+bool video_frames_shown_buffer(VideoFrameQueue *q, int *fd, size_t *luma_offset, size_t *chroma_offset) {
+    if (q->gpu_buffer_fd < 0) return false;
+    pthread_mutex_lock(&q->lock);
+    int shown = -1;
+    for (int i = 0; i < VIDEO_FRAME_COUNT; i++)
+        if (q->frames[i].state == VIDEO_FRAME_SHOWN) shown = i;
+    pthread_mutex_unlock(&q->lock);
+    if (shown < 0) return false;
+    *fd = q->gpu_buffer_fd;
+    *luma_offset = (size_t)(q->frames[shown].luma - q->memory);
+    *chroma_offset = (size_t)(q->frames[shown].chroma - q->memory);
+    return true;
 }
 
 void video_frames_count_dropped(VideoFrameQueue *q) {
