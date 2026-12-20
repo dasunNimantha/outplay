@@ -21,4 +21,7 @@ for library in build-ffmpeg/install/lib/*_outplay.so.*; do
     [[ $library == *.so.[0-9]* && $(basename "$library" | tr -cd . | wc -c) -eq 2 ]] && cp -L "$library" build-tv/pkg/lib/
 done
 ares-package --no-minify -o dist build-tv/pkg
+# webOS 5 refuses packages stamped later than its clock (tools/normalize-ipk.py)
+version=$(python3 -c 'import json; print(json.load(open("webos/appinfo.json"))["version"])')
+python3 tools/normalize-ipk.py "dist/com.dasun.outplay_${version}_arm.ipk"
 ls -la dist
