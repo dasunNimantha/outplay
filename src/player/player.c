@@ -43,6 +43,8 @@ static const AVRational NS_TIME_BASE = {1, (int)NS_PER_SEC};
 /* Surround the TV can't decode (DTS, TrueHD) is sent on as Dolby Digital 5.1 at this rate, the
    highest AC3 allows: the TV plays AC3 itself and passes it on to a soundbar or receiver. */
 #define REENCODE_BIT_RATE 640000
+/* no picture this long after the pipeline loaded: the decoder isn't going to show one */
+#define FIRST_PICTURE_TIMEOUT_MS 10000
 #define REENCODE_RESYNC_NS (100 * 1000000LL)
 
 #define PLAYER_MAX_SIDECARS 8
@@ -115,6 +117,7 @@ struct Player {
     int64_t seek_clock_target_ns; /* stream timestamp a pending seek is going to */
     int events_logged;
     int64_t t0_ms;
+    int64_t loaded_mono_ms; /* when the pipeline finished loading; 0 before */
 
     /* player-thread state */
     AVFormatContext *format;
@@ -151,6 +154,7 @@ static void notify(Player *p) {
 }
 
 static void fail(Player *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static const char *decoder_hint(const Player *p);
 static void fail(Player *p, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -326,7 +330,8 @@ static void on_pipeline_event(int type, int64_t num, const char *str, void *user
         break;
     case PIPELINE_EVENT_INT_ERROR:
     case PIPELINE_EVENT_STR_ERROR:
-        fail(p, "The TV's decoder reported error %lld%s%s", (long long)num, str && *str ? ": " : "", str ? str : "");
+        fail(p, "The TV's decoder reported error %lld%s%s%s", (long long)num, str && *str ? ": " : "", str ? str : "",
+             decoder_hint(p));
         break;
     default: break;
     }
@@ -700,6 +705,22 @@ static void wait_for_room(Player *p, int ms) {
     pthread_mutex_unlock(&p->lock);
 }
 
+/* What to add when the TV's decoder fails or stays silent on a format it is known not to play. */
+static const char *decoder_hint(const Player *p) {
+    if (p->video && p->video->codecpar->codec_id == AV_CODEC_ID_H264 && video_bit_depth(p->video->codecpar) >= 10)
+        return ". This is 10-bit H.264 (Hi10P), which LG TVs' video decoders can't play";
+    return "";
+}
+
+/* A decoder that neither shows a picture nor reports an error would leave a black screen for good. */
+static void watch_first_picture(Player *p) {
+    pthread_mutex_lock(&p->lock);
+    bool silent = p->loaded_mono_ms && !p->first_frame_seen && !p->paused && p->status.state == PLAYER_PLAYING &&
+                  mono_ms() - p->loaded_mono_ms > FIRST_PICTURE_TIMEOUT_MS;
+    pthread_mutex_unlock(&p->lock);
+    if (silent) fail(p, "The TV's decoder showed no picture for %s%s", p->status.video_desc, decoder_hint(p));
+}
+
 static bool feed(Player *p, const void *data, size_t size, int64_t pts_ns, int es) {
     for (int attempt = 0;; attempt++) {
         pthread_mutex_lock(&p->pipeline_lock);
@@ -721,8 +742,9 @@ static bool feed(Player *p, const void *data, size_t size, int64_t pts_ns, int e
             return true;
         }
         if (attempt == 0) p->full_waits[es]++;
-        if (interrupted(p)) return false;
+        if (interrupted(p) || p->status.state == PLAYER_FAILED) return false;
         log_stats(p);
+        watch_first_picture(p);
         /* a full buffer drains at the playback rate: polling it every 5 ms only burns CPU; the wait
            ends early for a seek or stop */
         wait_for_room(p, attempt < 4 ? 5 : 25);
@@ -1172,6 +1194,9 @@ static bool load_pipeline(Player *p, int64_t first_pts_ns) {
         feed(p, SILENCE, sizeof SILENCE, first_pts_ns, PIPELINE_ES_AUDIO);
     }
     LOGI(TAG, "pipeline loaded after %lld ms", (long long)(mono_ms() - p->t0_ms));
+    pthread_mutex_lock(&p->lock);
+    p->loaded_mono_ms = mono_ms();
+    pthread_mutex_unlock(&p->lock);
     return true;
 }
 
@@ -1542,6 +1567,7 @@ static void *player_main(void *arg) {
         while (!p->stop && p->status.state != PLAYER_FAILED) {
             handle_requests(p);
             log_stats(p);
+            watch_first_picture(p);
             int err = av_read_frame(p->format, p->packet);
             if (err < 0) {
                 if (p->stop || p->seek_pending) continue;
