@@ -33,6 +33,9 @@ void browser_capabilities_known(void);
 /* After playback: resume points changed. */
 void browser_refresh(void);
 int browser_tick(void);
+/* A file chosen while its share was still connecting, once the share is ready: true and the
+   choice filled (to play, then browser_choice_free). */
+bool browser_take_pending_play(BrowserChoice *choice);
 bool browser_needs_redraw(void);
 void browser_mark_dirty(void);
 void browser_draw(void);

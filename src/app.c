@@ -129,7 +129,13 @@ int app_tick(void) {
         return 0;
     }
     if (viewer_is_open()) return viewer_tick();
-    return browser_tick();
+    int wait_ms = browser_tick();
+    BrowserChoice waiting = {0};
+    if (browser_take_pending_play(&waiting)) {
+        handle_browser_action(BROWSER_PLAY, &waiting);
+        return 0;
+    }
+    return wait_ms;
 }
 
 bool app_needs_redraw(void) {

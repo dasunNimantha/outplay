@@ -167,6 +167,14 @@ static struct {
     int64_t last_tick_ms;
     char clock[8];
     float spinner_phase;
+    /* A file chosen on a share still connecting (Outplay just started): it plays once the share is
+       ready, without being chosen again. */
+    struct {
+        BrowserChoice choice; /* choice.count == 0: none */
+        int slot;             /* g.shares */
+        bool ready;
+        int64_t since_ms;
+    } pending;
 } g;
 
 static Place *current(void) { return &g.stack[g.depth]; }
@@ -397,8 +405,26 @@ typedef struct {
 
 static void commit_form_source(void);
 
+#define PENDING_PLAY_MAX_MS 20000
+
+static void drop_pending_play(void) {
+    browser_choice_free(&g.pending.choice);
+    memset(&g.pending.choice, 0, sizeof g.pending.choice);
+    g.pending.ready = false;
+}
+
 static void on_share_mounted(void *context, bool ok, const char *path, const char *error) {
     MountRequest *request = context;
+    if (request->slot >= 0 && g.pending.choice.count && g.pending.slot == request->slot) {
+        if (ok) {
+            g.pending.ready = true;
+        } else {
+            char message[240];
+            snprintf(message, sizeof message, "Couldn't connect to play it: %s", error);
+            show_toast(message);
+            drop_pending_play();
+        }
+    }
     if (request->slot >= 0) {
         ShareState *share = &g.shares[request->slot];
         share->mounting = false;
@@ -938,6 +964,7 @@ static BrowserAction open_entry(const EntryList *list, int index, BrowserChoice 
         enter(entry);
         return BROWSER_NOTHING;
     }
+    int waiting_slot = -1, waiting_source = -1;
     if (str_starts(entry->location, NET_SHARE_ROOT "/")) {
         const char *id = entry->location + strlen(NET_SHARE_ROOT "/");
         int source_index = -1;
@@ -952,14 +979,7 @@ static BrowserAction open_entry(const EntryList *list, int index, BrowserChoice 
         }
         const NetSource *source = &g.net_sources.items[source_index];
         int slot = share_slot(source);
-        if (slot >= 0 && !g.shares[slot].mounted) {
-            char label[160], message[224];
-            net_source_label(source, label, sizeof label);
-            if (!g.shares[slot].mounting) mount_share(source, 0);
-            snprintf(message, sizeof message, "Connecting to %s… try again in a moment", label);
-            show_toast(message);
-            return BROWSER_NOTHING;
-        }
+        if (slot >= 0 && !g.shares[slot].mounted) waiting_slot = slot, waiting_source = source_index;
     }
     bool folder = list != &g.recent;
     /* a song brings its whole folder (an album: back, forward and shuffle); a video the files after it */
@@ -974,7 +994,34 @@ static BrowserAction open_entry(const EntryList *list, int index, BrowserChoice 
         item->title = strdup(list->items[i].name);
         item->art = xstrdup(list->items[i].art);
     }
+    if (waiting_slot >= 0) { /* plays once the share is ready (browser_take_pending_play) */
+        const NetSource *source = &g.net_sources.items[waiting_source];
+        char label[160], message[224];
+        net_source_label(source, label, sizeof label);
+        if (!g.shares[waiting_slot].mounting) mount_share(source, 0);
+        drop_pending_play();
+        g.pending.choice = *choice, g.pending.slot = waiting_slot, g.pending.since_ms = mono_ms();
+        memset(choice, 0, sizeof *choice);
+        snprintf(message, sizeof message, "Connecting to %s… it plays when it's ready", label);
+        show_toast(message);
+        return BROWSER_NOTHING;
+    }
     return BROWSER_PLAY;
+}
+
+bool browser_take_pending_play(BrowserChoice *choice) {
+    if (!g.pending.choice.count) return false;
+    if (!g.pending.ready) {
+        if (mono_ms() - g.pending.since_ms > PENDING_PLAY_MAX_MS) {
+            show_toast("The network source didn't answer: try again");
+            drop_pending_play();
+        }
+        return false;
+    }
+    *choice = g.pending.choice;
+    memset(&g.pending.choice, 0, sizeof g.pending.choice);
+    g.pending.ready = false;
+    return true;
 }
 
 /* Moves focus in a grid; reports which edge the move ran into instead of moving. */
@@ -1352,6 +1399,10 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
 }
 
 BrowserAction browser_key(const KeyPress *kp, BrowserChoice *choice) {
+    if (g.pending.choice.count && !kp->repeat) { /* the viewer moved on: the file waiting is forgotten */
+        drop_pending_play();
+        g.toast_until_ms = 0;
+    }
     if (source_form_is_open()) {
         form_key(kp);
         return BROWSER_NOTHING;
@@ -2131,4 +2182,5 @@ void browser_shutdown(void) {
     free(g.drives_path);
     free(g.prefs_path);
     settings_close();
+    drop_pending_play();
 }
