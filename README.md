@@ -96,8 +96,11 @@ Outplay looks like webOS's Home Hub, so it feels built into the TV.
   connected USB drive with its name (vendor and model from `/sys/block`) and free space, an
   unplugged drive with when it was last seen (`drives.json`, kept for a day), an online or offline media server,
   TV storage. "Pick up where you left off" sits below.
-- **Settings:** one list from top to bottom, in four groups; ←/→ change a row in place and every
-  change is saved at once in `prefs.json` (`src/ui/settings.c`, `src/ui/settings_list.c`):
+- **Settings:** a menu of four sections, each with what it holds now; OK opens a section as its own
+  page, where ←/→ change a row in place, and Back returns to the menu. Every change is saved at once
+  in `prefs.json` (`src/ui/settings.c`, `src/ui/settings_pages.c`). With the Magic Remote, pointing
+  focuses a row and a click opens a section or changes a value (‹ lowers it), and "Settings" in a
+  page's title goes back to the menu:
   - **Appearance:** OK on Theme opens the theme cards: Sky (the default deep blue), Graphite,
     Slate, Dusk, Aurora and Ember, each previewed in its own colours. Text on accent buttons is
     white or near-black, whichever keeps it readable on that accent (`src/ui/theme.c`).

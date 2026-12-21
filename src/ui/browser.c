@@ -28,7 +28,7 @@
 #include "motion.h"
 #include "source_form.h"
 #include "settings.h"
-#include "settings_list.h"
+#include "settings_pages.h"
 #include "theme.h"
 
 #define TAG "browser"
@@ -1191,7 +1191,7 @@ static void open_theme_chooser(void) {
 static void close_theme_chooser(void) {
     g.theme_chooser = false;
     g.zone = ZONE_SETTINGS;
-    settings_list_focus_theme();
+    settings_pages_focus_theme();
 }
 
 static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
@@ -1204,8 +1204,12 @@ static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     g.dirty = true;
     if (kp->key == K_BACK || kp->key == K_EXIT) {
         if (kp->repeat) return BROWSER_NOTHING;
-        if (g.zone == ZONE_CARDS && g.theme_chooser && kp->key == K_BACK) { /* the chooser goes back to the list */
+        if (g.zone == ZONE_CARDS && g.theme_chooser && kp->key == K_BACK) { /* the chooser goes back to Appearance */
             close_theme_chooser();
+            return BROWSER_NOTHING;
+        }
+        if (g.zone == ZONE_SETTINGS && kp->key == K_BACK) { /* a page goes back to the menu, the menu to the rail */
+            if (settings_pages_key(kp) == SETTINGS_LEAVE) g.zone = ZONE_RAIL;
             return BROWSER_NOTHING;
         }
         if (g.zone != ZONE_RAIL && kp->key == K_BACK) { /* Back first returns to the rail, then quits */
@@ -1219,15 +1223,15 @@ static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
         if (dy) {
             g.rail = (RailItem)CLAMP((int)g.rail + dy, 0, RAIL_COUNT - 1), g.card_focus = 0, g.recent_focus = 0;
             g.theme_chooser = false;
-            if (g.rail == RAIL_SETTINGS) settings_list_reset();
+            if (g.rail == RAIL_SETTINGS) settings_pages_reset();
         }
         if ((dx > 0 || kp->key == K_OK) && g.rail == RAIL_SETTINGS && !g.theme_chooser) g.zone = ZONE_SETTINGS;
         else if ((dx > 0 || kp->key == K_OK) && (card_count || recent_count)) g.zone = card_count ? ZONE_CARDS : ZONE_RECENT;
         break;
     case ZONE_SETTINGS:
-        switch (settings_list_key(kp)) {
-        case SETTINGS_LIST_LEAVE: g.zone = ZONE_RAIL; break;
-        case SETTINGS_LIST_OPEN_THEMES: open_theme_chooser(); break;
+        switch (settings_pages_key(kp)) {
+        case SETTINGS_LEAVE: g.zone = ZONE_RAIL; break;
+        case SETTINGS_OPEN_THEMES: open_theme_chooser(); break;
         default: break;
         }
         break;
@@ -1426,7 +1430,7 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
             if (click && hovered >= 0) {
                 if (g.rail != (RailItem)hovered) {
                     g.card_focus = 0, g.recent_focus = 0, g.theme_chooser = false;
-                    if ((RailItem)hovered == RAIL_SETTINGS) settings_list_reset();
+                    if ((RailItem)hovered == RAIL_SETTINGS) settings_pages_reset();
                 }
                 g.rail = (RailItem)hovered, g.zone = ZONE_RAIL, g.dirty = true;
                 clamp_home_focus();
@@ -1434,10 +1438,18 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
             return BROWSER_NOTHING;
         }
         if (g.rail_hover >= 0) g.rail_hover = -1, g.dirty = true;
+        if (g.rail == RAIL_SETTINGS && g.theme_chooser && settings_pages_title_root_at(x, y)) {
+            if (click) { /* "Settings" in the title: back to the menu */
+                g.theme_chooser = false, g.zone = ZONE_SETTINGS;
+                settings_pages_reset();
+            }
+            g.dirty = true;
+            return BROWSER_NOTHING;
+        }
         if (g.rail == RAIL_SETTINGS && !g.theme_chooser) {
-            SettingsListAction action = settings_list_pointer(x, y, click);
-            if (click || action != SETTINGS_LIST_NOTHING) g.zone = ZONE_SETTINGS;
-            if (action == SETTINGS_LIST_OPEN_THEMES) open_theme_chooser();
+            SettingsAction action = settings_pages_pointer(x, y, click);
+            if (action != SETTINGS_OUTSIDE) g.zone = ZONE_SETTINGS;
+            if (action == SETTINGS_OPEN_THEMES) open_theme_chooser();
             g.dirty = true;
             return BROWSER_NOTHING;
         }
@@ -1528,7 +1540,6 @@ static bool animate(float dt) {
         else if (focus_top - scroll < MAIN_TOP) scroll = focus_top - MAIN_TOP;
         motion_to(&g.home_scroll, MAX(0, scroll));
         moving |= motion_step(&g.home_scroll, dt, MOTION_SMOOTH);
-        if (g.rail == RAIL_SETTINGS && !g.theme_chooser) moving |= settings_list_animate(dt);
     } else {
         Place *place = current();
         float stride = item_h() + grid_gap();
@@ -1923,7 +1934,8 @@ static void draw_recent_item(const Entry *entry, float x, float y, float w, floa
 static void draw_home(void) {
     draw_rail();
     static const char *const TITLES[RAIL_COUNT] = {"All sources", "Drives", "Network", "Recent", "Settings"};
-    text_draw(FONT_DISPLAY, 44, MAIN_X, 62, COLOR_TEXT, TITLES[g.rail]);
+    if (g.rail == RAIL_SETTINGS) settings_pages_draw_title(MAIN_X, 62, g.theme_chooser);
+    else text_draw(FONT_DISPLAY, 44, MAIN_X, 62, COLOR_TEXT, TITLES[g.rail]);
     text_draw_fit(FONT_SEMIBOLD, 34, UI_W - MAIN_R - 200, 66, 200, 2, COLOR_DIM, g.clock);
     if (g.discovery_running) {
         const char *searching = "Looking for media servers";
@@ -1961,7 +1973,7 @@ static void draw_home(void) {
             }
     } else if (g.rail == RAIL_SETTINGS && !g.theme_chooser) {
         gfx_clip(0, 0, 0, 0);
-        settings_list_draw(MAIN_X, MAIN_TOP, main_w(), UI_H - 110, g.zone == ZONE_SETTINGS);
+        settings_pages_draw(MAIN_X, MAIN_TOP, main_w(), g.zone == ZONE_SETTINGS);
     } else if (!card_count) {
         const char *message = g.rail == RAIL_RECENT ? "Nothing played yet" : g.rail == RAIL_NETWORK ? "No media servers found" : "No drives";
         const char *hint = "Plug in a USB drive";
@@ -1973,8 +1985,7 @@ static void draw_home(void) {
     for (int i = 0; i < card_count; i++) editable |= cards[i] >= 0 && g.sources.items[cards[i]].source_index >= 0;
     if (g.rail == RAIL_SETTINGS)
         text_draw(FONT_SEMIBOLD, 23, MAIN_X, UI_H - 70, COLOR_FAINT,
-                  g.theme_chooser ? "OK to use a theme    ·    Back: the other settings"
-                                  : "Left / Right: change    ·    OK on Theme: choose one    ·    Saved at once");
+                  g.theme_chooser ? "OK: use a theme    ·    Back: Appearance" : settings_pages_hint());
     if (g.rail == RAIL_NETWORK && editable) {
         gfx_rrect(MAIN_X, UI_H - 66, 22, 22, 11, HEX(0xE5484DFF));
         text_draw(FONT_SEMIBOLD, 23, MAIN_X + 36, UI_H - 70, COLOR_FAINT, "Red button: edit or remove a source you added");

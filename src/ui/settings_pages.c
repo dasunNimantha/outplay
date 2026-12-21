@@ -1,0 +1,386 @@
+#include "settings_pages.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+#include "../../third_party/cJSON.h"
+#include "../core/util.h"
+#include "font.h"
+#include "gfx.h"
+#include "icons.h"
+#include "motion.h"
+#include "settings.h"
+#include "subtitle_draw.h"
+#include "theme.h"
+
+typedef enum {
+    ROW_THEME,
+    ROW_SUBTITLE_COLOUR,
+    ROW_SUBTITLE_SIZE,
+    ROW_SUBTITLE_BACKGROUND,
+    ROW_SUBTITLE_LANGUAGE,
+    ROW_AUDIO_LANGUAGE,
+    ROW_SEEK_STEP,
+    ROW_UP_NEXT,
+    ROW_VERSION,
+    ROW_DECODING,
+    ROW_LICENCE,
+    ROW_SOURCE,
+} SettingsRow;
+
+typedef enum { PAGE_APPEARANCE, PAGE_SUBTITLES, PAGE_PLAYBACK, PAGE_ABOUT, PAGE_COUNT } Page;
+
+#define MAX_PAGE_ROWS 4
+
+static const struct {
+    const char *title;
+    bool sample; /* the subtitle sample above the rows */
+    SettingsRow rows[MAX_PAGE_ROWS];
+    int row_count;
+} PAGES[PAGE_COUNT] = {
+    [PAGE_APPEARANCE] = {"Appearance", false, {ROW_THEME}, 1},
+    [PAGE_SUBTITLES] = {"Subtitles", true, {ROW_SUBTITLE_COLOUR, ROW_SUBTITLE_SIZE, ROW_SUBTITLE_BACKGROUND, ROW_SUBTITLE_LANGUAGE}, 4},
+    [PAGE_PLAYBACK] = {"Playback", false, {ROW_AUDIO_LANGUAGE, ROW_SEEK_STEP, ROW_UP_NEXT}, 3},
+    [PAGE_ABOUT] = {"About", false, {ROW_VERSION, ROW_DECODING, ROW_LICENCE, ROW_SOURCE}, 4},
+};
+
+#define ROW_H 100.0f
+#define ROW_GAP 12.0f
+#define SAMPLE_H 220.0f
+#define SAMPLE_GAP 26.0f
+#define ARROW_REACH 36.0f /* a click this close to a row's ‹ lowers its value */
+#define TITLE_SIZE 44.0f
+
+static struct {
+    bool on_page; /* a section's page, else the menu */
+    Page page;    /* the page open, or the menu's focus */
+    int focus;    /* the row on the page */
+    bool about_read;
+    char version[32], decoding[96];
+    /* where things were last drawn, for the pointer */
+    float x, top, width, title_x, title_y, crumb_w;
+    float lower_arrow_x[MAX_PAGE_ROWS]; /* each row's ‹, or 0 */
+} s;
+
+static const char *subtitle_language_label(void) {
+    const char *code = settings()->subtitle_language;
+    if (strcmp(code, SUBTITLES_OFF) == 0) return "Off (forced lines still show)";
+    const char *name = settings_language_name(code);
+    return name ? name : "The file's choice";
+}
+
+static const char *audio_language_label(void) {
+    const char *name = settings_language_name(settings()->audio_language);
+    return name ? name : "The file's choice";
+}
+
+/* ---- about */
+
+static char *app_folder(void) {
+    char executable[1024];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof executable - 1);
+    if (length <= 0) return NULL;
+    executable[length] = 0;
+    char *slash = strrchr(executable, '/');
+    if (slash) *slash = 0;
+    return strdup(executable);
+}
+
+static void read_about(void) {
+    snprintf(s.version, sizeof s.version, "Development build");
+    snprintf(s.decoding, sizeof s.decoding, "In Outplay");
+    char *folder = app_folder();
+    if (!folder) return;
+    char *path = str_printf("%s/appinfo.json", folder);
+    char *text = file_read(path, NULL);
+    cJSON *root = text ? cJSON_Parse(text) : NULL;
+    const cJSON *version = cJSON_GetObjectItemCaseSensitive(root, "version");
+    if (cJSON_IsString(version)) snprintf(s.version, sizeof s.version, "%s", version->valuestring);
+    cJSON_Delete(root);
+    free(text), free(path);
+    /* the helper's binary is 64-bit: it runs where the kernel is (src/player/video_decoder.c) */
+    char *helper = str_printf("%s/outplay-vdec", folder);
+    struct utsname system;
+    const char *machine = uname(&system) == 0 ? system.machine : "";
+    if (access(helper, X_OK) == 0 && strcmp(machine, "aarch64") == 0)
+        snprintf(s.decoding, sizeof s.decoding, "64-bit decoder helper: faster 10-bit H.264");
+    else if (strncmp(machine, "arm", 3) == 0)
+        snprintf(s.decoding, sizeof s.decoding, "In Outplay: this TV's kernel is 32-bit");
+    free(helper), free(folder);
+}
+
+/* ---- rows */
+
+/* ←/→ change it in place; Theme opens the chooser instead; About's rows only say. */
+static bool row_adjustable(SettingsRow row) { return row > ROW_THEME && row < ROW_VERSION; }
+
+
+static void row_text(SettingsRow row, const char **title, char *value, size_t size) {
+    const Settings *v = settings();
+    value[0] = 0;
+    switch (row) {
+    case ROW_THEME: *title = "Theme", snprintf(value, size, "%s", g_theme->name); break;
+    case ROW_SUBTITLE_COLOUR: *title = "Colour", snprintf(value, size, "%s", settings_colour_name(v->subtitle_colour)); break;
+    case ROW_SUBTITLE_SIZE:
+        *title = "Size", snprintf(value, size, "%d%%", (int)(v->subtitle_scale * 100 + 0.5f));
+        break;
+    case ROW_SUBTITLE_BACKGROUND:
+        *title = "Background", snprintf(value, size, "%s", settings_background_name(v->subtitle_background));
+        break;
+    case ROW_SUBTITLE_LANGUAGE: *title = "Language", snprintf(value, size, "%s", subtitle_language_label()); break;
+    case ROW_AUDIO_LANGUAGE: *title = "Audio language", snprintf(value, size, "%s", audio_language_label()); break;
+    case ROW_SEEK_STEP: *title = "Skip with Left / Right", snprintf(value, size, "%d seconds", v->seek_step_s); break;
+    case ROW_UP_NEXT:
+        *title = "Up Next", snprintf(value, size, "%s", v->up_next ? "Next episode after 10 s" : "Stop at the end");
+        break;
+    case ROW_VERSION: *title = "Version", snprintf(value, size, "Outplay %s", s.version); break;
+    case ROW_DECODING: *title = "10-bit H.264", snprintf(value, size, "%s", s.decoding); break;
+    case ROW_LICENCE: *title = "Licence", snprintf(value, size, "GPLv3 · FFmpeg, libsmb2, libnfs (LGPL), dav1d (BSD)"); break;
+    case ROW_SOURCE: *title = "Source code", snprintf(value, size, "github.com/dasunNimantha/outplay"); break;
+    }
+}
+
+static int wrap(int value, int step, int count) { return ((value + step) % count + count) % count; }
+
+/* The subtitle language choices: the file's choice, off, then the languages. */
+static int subtitle_language_position(void) {
+    const char *code = settings()->subtitle_language;
+    if (strcmp(code, SUBTITLES_OFF) == 0) return 1;
+    int index = settings_language_index(code);
+    return index <= 0 ? 0 : index + 1;
+}
+
+static void set_subtitle_language_position(int position) {
+    Settings *v = settings();
+    if (position == 1) snprintf(v->subtitle_language, sizeof v->subtitle_language, "%s", SUBTITLES_OFF);
+    else snprintf(v->subtitle_language, sizeof v->subtitle_language, "%s", settings_language_code(position == 0 ? 0 : position - 1));
+}
+
+static void adjust(SettingsRow row, int step) {
+    Settings *v = settings();
+    switch (row) {
+    case ROW_SUBTITLE_COLOUR: v->subtitle_colour = wrap(v->subtitle_colour, step, settings_colour_count()); break;
+    case ROW_SUBTITLE_SIZE:
+        v->subtitle_scale = CLAMP(v->subtitle_scale + step * SUBTITLE_SCALE_STEP, SUBTITLE_SCALE_MIN, SUBTITLE_SCALE_MAX);
+        break;
+    case ROW_SUBTITLE_BACKGROUND:
+        v->subtitle_background = (SubtitleBackground)wrap(v->subtitle_background, step, SUBTITLE_BACKGROUND_COUNT);
+        break;
+    case ROW_SUBTITLE_LANGUAGE: set_subtitle_language_position(wrap(subtitle_language_position(), step, settings_language_count() + 1)); break;
+    case ROW_AUDIO_LANGUAGE: {
+        int index = MAX(0, settings_language_index(v->audio_language));
+        snprintf(v->audio_language, sizeof v->audio_language, "%s", settings_language_code(wrap(index, step, settings_language_count())));
+        break;
+    }
+    case ROW_SEEK_STEP:
+        v->seek_step_s = settings_seek_step(wrap(settings_seek_step_index(v->seek_step_s), step, settings_seek_step_count()));
+        break;
+    case ROW_UP_NEXT: v->up_next = !v->up_next; break;
+    default: return;
+    }
+    settings_save();
+}
+
+/* ---- menu and pages */
+
+static int row_count(void) { return PAGES[s.page].row_count; }
+static SettingsRow row_at(int index) { return PAGES[s.page].rows[index]; }
+
+/* What a section holds now, for its menu row ("White · 100% · Outline"). */
+static void page_summary(Page page, char *out, size_t size) {
+    const Settings *v = settings();
+    switch (page) {
+    case PAGE_APPEARANCE: snprintf(out, size, "%s", g_theme->name); break;
+    case PAGE_SUBTITLES:
+        snprintf(out, size, "%s · %d%% · %s", settings_colour_name(v->subtitle_colour), (int)(v->subtitle_scale * 100 + 0.5f),
+                 settings_background_name(v->subtitle_background));
+        break;
+    case PAGE_PLAYBACK: snprintf(out, size, "Skip %d s · Up Next %s", v->seek_step_s, v->up_next ? "on" : "off"); break;
+    default: snprintf(out, size, "Outplay %s", s.version); break;
+    }
+}
+
+static void open_page(Page page) {
+    s.on_page = true, s.page = page, s.focus = 0;
+}
+
+static void back_to_menu(void) { s.on_page = false; } /* s.page stays: the menu focuses the section left */
+
+void settings_pages_reset(void) {
+    s.on_page = false, s.page = PAGE_APPEARANCE, s.focus = 0;
+}
+
+void settings_pages_focus_theme(void) {
+    open_page(PAGE_APPEARANCE);
+}
+
+/* ←/→ or OK (+1) on the focused row of a page. */
+static SettingsAction press_row(int direction) {
+    SettingsRow row = row_at(s.focus);
+    if (row == ROW_THEME) {
+        if (direction > 0) return SETTINGS_OPEN_THEMES;
+        back_to_menu();
+    } else if (row_adjustable(row)) {
+        adjust(row, direction);
+    } else if (direction < 0) {
+        back_to_menu(); /* ← on a row with nothing to change goes back, as Back does */
+    }
+    return SETTINGS_HANDLED;
+}
+
+SettingsAction settings_pages_key(const KeyPress *kp) {
+    if (!s.on_page) {
+        switch (kp->key) {
+        case K_UP: s.page = (Page)MAX(0, (int)s.page - 1); break;
+        case K_DOWN: s.page = (Page)MIN(PAGE_COUNT - 1, (int)s.page + 1); break;
+        case K_RIGHT:
+        case K_OK:
+            if (!kp->repeat) open_page(s.page);
+            break;
+        case K_LEFT:
+        case K_BACK: return SETTINGS_LEAVE;
+        default: break;
+        }
+        return SETTINGS_HANDLED;
+    }
+    switch (kp->key) {
+    case K_UP: s.focus = MAX(0, s.focus - 1); break;
+    case K_DOWN: s.focus = MIN(row_count() - 1, s.focus + 1); break;
+    case K_LEFT: return press_row(-1);
+    case K_RIGHT: return press_row(1);
+    case K_OK: return kp->repeat ? SETTINGS_HANDLED : press_row(1);
+    case K_BACK:
+        if (!kp->repeat) back_to_menu();
+        break;
+    default: break;
+    }
+    return SETTINGS_HANDLED;
+}
+
+/* ---- layout, shared by drawing and the pointer */
+
+static float sample_height(void) { return s.on_page && PAGES[s.page].sample ? SAMPLE_H + SAMPLE_GAP : 0; }
+static float row_top(int index) { return s.top + sample_height() + index * (ROW_H + ROW_GAP); }
+static int visible_rows(void) { return s.on_page ? row_count() : PAGE_COUNT; }
+
+bool settings_pages_title_root_at(float x, float y) {
+    return s.crumb_w > 0 && x >= s.title_x && x <= s.title_x + s.crumb_w && y >= s.title_y - 10 &&
+           y <= s.title_y + TITLE_SIZE + 20;
+}
+
+SettingsAction settings_pages_pointer(float x, float y, bool click) {
+    if (settings_pages_title_root_at(x, y)) {
+        if (click) back_to_menu();
+        return SETTINGS_HANDLED;
+    }
+    if (x < s.x || x > s.x + s.width) return SETTINGS_OUTSIDE;
+    for (int i = 0; i < visible_rows(); i++) {
+        float top = row_top(i);
+        if (y < top || y > top + ROW_H) continue;
+        if (!s.on_page) {
+            s.page = (Page)i;
+            if (click) open_page((Page)i);
+            return SETTINGS_HANDLED;
+        }
+        s.focus = i;
+        if (!click) return SETTINGS_HANDLED;
+        /* on the value's ‹ it goes down; anywhere else on the row up (or open) */
+        bool lower = row_adjustable(row_at(i)) && s.lower_arrow_x[i] > 0 && x > s.lower_arrow_x[i] - ARROW_REACH &&
+                     x < s.lower_arrow_x[i] + ARROW_REACH;
+        return press_row(lower ? -1 : 1);
+    }
+    return SETTINGS_OUTSIDE;
+}
+
+/* ---- drawing */
+
+/* A frame of film behind a sample line, drawn the way the player draws subtitles. */
+static void draw_sample(float x, float y, float w) {
+    gfx_rrect_hgradient(x, y, w, SAMPLE_H, 26, HEX(0x3A4F6BFF), HEX(0xC9A27AFF));
+    gfx_gradient(x, y + SAMPLE_H * 0.45f, w, SAMPLE_H * 0.55f, HEX(0x00000000), HEX(0x00000066), true);
+    /* large sizes outgrow the strip: kept inside it */
+    gfx_clip(x, y, w, SAMPLE_H);
+    subtitle_text_draw("Subtitles look like this", x + 40, w - 80, y + SAMPLE_H - 30);
+    gfx_clip(0, 0, 0, 0);
+}
+
+static void draw_row_box(float x, float y, float w, bool focused) {
+    if (focused) {
+        gfx_rrect(x, y, w, ROW_H, 30, COLOR_FOCUS);
+    } else {
+        gfx_frost_rrect(x, y, w, ROW_H, 30, COLOR_CARD_TOP, COLOR_CARD_BOTTOM);
+        gfx_rrect_stroke(x, y, w, ROW_H, 30, 1.5f, COLOR_CARD_EDGE);
+    }
+}
+
+/* title at the left; at the right a value, with ‹ › to change it when focused, or › to open. Returns
+   where its ‹ is (drawn when focused), for the pointer; 0 when it has none. */
+static float draw_row(float x, float y, float w, const char *title, const char *value, bool focused, bool adjustable,
+                      bool opens, const Color *swatch) {
+    draw_row_box(x, y, w, focused);
+    Color text = focused ? COLOR_ON_FOCUS : COLOR_TEXT, sub = focused ? COLOR_ON_FOCUS_DIM : COLOR_DIM;
+    float middle = y + ROW_H / 2;
+    text_draw_fit(FONT_DISPLAY_SEMI, 31, x + 36, middle - 21, w * 0.42f, 0, text, title);
+    float right = x + w - 40;
+    if (opens || adjustable) {
+        if (opens || focused) icon_draw(ICON_FORWARD, right - 10, middle, 24, sub);
+        right -= 44; /* kept when unfocused, so the value doesn't move as focus comes */
+    }
+    float value_w = MIN(text_width(FONT_SEMIBOLD, 25, value), w * 0.48f);
+    text_draw_fit(FONT_SEMIBOLD, 25, right - value_w, middle - 17, value_w, 2, sub, value);
+    float left_end = right - value_w;
+    if (swatch) {
+        gfx_rrect(left_end - 40, middle - 14, 28, 28, 14, *swatch);
+        gfx_rrect_stroke(left_end - 40, middle - 14, 28, 28, 14, 1.5f, HEX(0x00000055));
+        left_end -= 48;
+    }
+    if (!adjustable) return 0;
+    if (focused) icon_draw(ICON_BACK, left_end - 24, middle, 24, sub);
+    return left_end - 24;
+}
+
+void settings_pages_draw_title(float x, float y, bool themes) {
+    s.title_x = x, s.title_y = y, s.crumb_w = 0;
+    if (!s.on_page && !themes) {
+        text_draw(FONT_DISPLAY, TITLE_SIZE, x, y, COLOR_TEXT, "Settings");
+        return;
+    }
+    float root_w = text_draw(FONT_DISPLAY, TITLE_SIZE, x, y, COLOR_FAINT, "Settings");
+    s.crumb_w = root_w;
+    float after = x + root_w + 18;
+    icon_draw(ICON_FORWARD, after + 12, y + TITLE_SIZE * 0.62f, 26, COLOR_FAINT);
+    text_draw(FONT_DISPLAY, TITLE_SIZE, after + 42, y, COLOR_TEXT, themes ? "Theme" : PAGES[s.page].title);
+}
+
+void settings_pages_draw(float x, float top, float width, bool focused) {
+    if (!s.about_read) read_about(), s.about_read = true;
+    s.x = x, s.top = top, s.width = width;
+    if (!s.on_page) {
+        for (int i = 0; i < PAGE_COUNT; i++) {
+            char summary[160];
+            page_summary((Page)i, summary, sizeof summary);
+            draw_row(x, row_top(i), width, PAGES[i].title, summary, focused && (int)s.page == i, false, true, NULL);
+        }
+        return;
+    }
+    if (PAGES[s.page].sample) draw_sample(x, top, width);
+    for (int i = 0; i < row_count(); i++) {
+        SettingsRow row = row_at(i);
+        const char *title = "";
+        char value[160];
+        row_text(row, &title, value, sizeof value);
+        Color swatch = settings_colour(settings()->subtitle_colour);
+        s.lower_arrow_x[i] = draw_row(x, row_top(i), width, title, value, focused && i == s.focus, row_adjustable(row),
+                                      row == ROW_THEME, row == ROW_SUBTITLE_COLOUR ? &swatch : NULL);
+    }
+}
+
+const char *settings_pages_hint(void) {
+    if (!s.on_page) return "OK: open    ·    Back: the rail";
+    if (s.page == PAGE_ABOUT) return "Back: Settings";
+    if (s.page == PAGE_APPEARANCE) return "OK: choose a theme    ·    Back: Settings";
+    return "Left / Right: change    ·    Back: Settings";
+}
