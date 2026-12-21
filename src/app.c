@@ -5,6 +5,7 @@
 
 #include "core/resume.h"
 #include "core/util.h"
+#include "library/entries.h"
 #include "capabilities.h"
 #include "net_share.h"
 #include "usb_access.h"
@@ -48,11 +49,14 @@ void app_init(const char *data_dir, const char *target, const char *app_id, void
     capabilities_probe(browser_capabilities_known);
     free(resume_path);
     if (target) {
+        /* a photo or a PDF opens in the viewer, as from the browser; anything else plays */
         char *title = title_from_location(target);
         PlayItem item = {(char *)target, title, NULL};
-        play(&item, 1, 0);
+        MediaType type = media_type_of(target);
+        if (type == MEDIA_PHOTO) viewer_open_photos(&item, 1, 0, wake);
+        else if (type == MEDIA_DOCUMENT) viewer_open_document(target, title, wake);
+        else play(&item, 1, 0), g.launched_to_play = true;
         free(title);
-        g.launched_to_play = true;
     }
 }
 
