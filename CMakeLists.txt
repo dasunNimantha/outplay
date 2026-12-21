@@ -15,7 +15,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initi
 
 # FFmpeg 5.0 public headers, for the host tests (codec ids and parameters only).
 set(FFMPEG_INCLUDE ${CMAKE_SOURCE_DIR}/third_party/ffmpeg-5.0/include)
-set_source_files_properties(third_party/cJSON.c PROPERTIES COMPILE_OPTIONS "-w")
+set_source_files_properties(third_party/cJSON.c tests/stb_image_impl.c PROPERTIES COMPILE_OPTIONS "-w")
 find_package(PkgConfig REQUIRED)
 
 if(OUTPLAY_WEBOS)
@@ -87,6 +87,14 @@ else()
     add_executable(outplay-vdec src/vdec/outplay_vdec.c src/player/video_frames.c)
     target_link_libraries(outplay-vdec PRIVATE PkgConfig::HARNESS pthread)
     add_dependencies(player_harness outplay-vdec)
+    # Photos through the real loader: HEIC (tiled, rotated), AVIF (needs libswscale: the preview's packages)
+    if(PREVIEW_FOUND)
+    add_executable(picture_tests tests/picture_tests.c tests/stb_image_impl.c src/library/picture.c src/library/media_open.c src/library/vfs.c
+      src/library/sources.c src/core/util.c src/core/url.c third_party/cJSON.c)
+    target_include_directories(picture_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
+    target_link_libraries(picture_tests PRIVATE PkgConfig::HARNESS PkgConfig::PREVIEW ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
+      ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
+    endif()
   endif()
   enable_testing()
   add_executable(player_tests tests/player_tests.c src/player/media_info.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c src/core/util.c
@@ -105,6 +113,9 @@ else()
   if(HARNESS_FOUND)
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
+      if(TARGET picture_tests)
+        add_test(NAME picture_tests COMMAND picture_tests ${CMAKE_SOURCE_DIR}/tests/pictures)
+      endif()
       add_test(NAME player_regression COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/regression.py $<TARGET_FILE:player_harness>)
       set_tests_properties(player_regression PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     endif()

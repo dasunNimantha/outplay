@@ -1,6 +1,6 @@
 #pragma once
 /* Pictures and PDF pages as RGBA pixels: for the photo viewer, the PDF reader and thumbnails.
- * Photos: JPEG, WebP and TIFF through the TV's FFmpeg (JPEG decoded at 1/2, 1/4 or 1/8 size when that
+ * Photos: JPEG, WebP, TIFF, HEIC and AVIF (tiled grids assembled, HEIF rotation applied) through FFmpeg (JPEG decoded at 1/2, 1/4 or 1/8 size when that
  * is still big enough, so a 48 MP photo never needs 190 MB), PNG, GIF and BMP through stb_image, which
  * the TV's FFmpeg lacks; turned upright by the EXIF orientation. PDFs: the TV's own PDFium
  * (libpdfium.so.1, loaded at run time), one call at a time as PDFium isn't thread-safe. */

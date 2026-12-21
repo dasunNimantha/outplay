@@ -79,7 +79,7 @@ MediaType media_type_of(const char *filename) {
     for (size_t i = 0; i < ARRAY_LEN(AUDIO); i++)
         if (strcasecmp(extension, AUDIO[i]) == 0) return MEDIA_AUDIO;
     /* the formats library/picture.c reads */
-    static const char *const PHOTO[] = {"jpg", "jpeg", "jpe", "png", "gif", "bmp", "webp", "tif", "tiff"};
+    static const char *const PHOTO[] = {"jpg", "jpeg", "jpe", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "heif", "avif"};
     for (size_t i = 0; i < ARRAY_LEN(PHOTO); i++)
         if (strcasecmp(extension, PHOTO[i]) == 0) return MEDIA_PHOTO;
     if (strcasecmp(extension, "pdf") == 0) return MEDIA_DOCUMENT;

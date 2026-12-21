@@ -154,10 +154,13 @@ Works on the TV:
   (`{"sources":[{"type":"smb","host":…,"share":…,"user":…,"password":…}]}`; the older
   `{"servers":[url]}` list still loads). Tested on the TV: DLNA by address (Plex), SMB and NFS errors
   (wrong password, no NFS server); a successful SMB or NFS mount isn't tested yet.
-- **Photos:** JPEG, PNG, GIF, BMP, WebP and TIFF in folders on drives and shares, with stills as
+- **Photos:** JPEG, PNG, GIF, BMP, WebP, TIFF, HEIC/HEIF (iPhone photos) and AVIF in folders on
+  drives and shares, with stills as
   thumbnails. The viewer flips with Left/Right (crossfading, the neighbours decoded ahead), OK shows
   the name, place and size, Play/Yellow runs a slideshow (5 s, looping), and photos are turned
-  upright by their EXIF orientation. JPEGs are decoded at 1/2-1/8 size when that is still big enough.
+  upright by their EXIF orientation (HEIF's own rotation for HEIC and AVIF). JPEGs are decoded at
+  1/2-1/8 size when that is still big enough. HEIC stored as a grid of tiles (as iPhones do) is put
+  together tile by tile straight at the size shown; AVIF is decoded by dav1d.
   PNG, GIF and BMP use stb_image. Artwork beside videos and albums
   (poster.jpg, <video>-poster.jpg, cover.jpg) isn't listed as photos.
 - **PDFs:** read with the TV's own PDFium (`/usr/lib/libpdfium.so.1`, loaded at run time): Left/Right
@@ -211,7 +214,7 @@ The TV scripts (`tools/install.sh`, `tools/tv.sh`) need `TV_SSH=root@<tv address
 environment or in `tools/local.env`.
 
 ```sh
-tools/build-ffmpeg.sh   # once: cross-compiles FFmpeg 9.1 (checksum-pinned, LGPL) into build-ffmpeg/install
+tools/build-ffmpeg.sh   # once: cross-compiles FFmpeg 9.1 with dav1d (both checksum-pinned; needs meson, ninja) into build-ffmpeg/install
 tools/build-vdec.sh     # once: the 64-bit video decoder helper with FFmpeg 9.1 (Bootlin's aarch64 toolchain, both checksum-pinned)
 tools/build-deps.sh tv  # once: libsmb2 6.3 and libnfs 7.0.3 (checksum-pinned) into build-deps/tv
 tools/build-deps.sh host # once: the same for the laptop preview and tests

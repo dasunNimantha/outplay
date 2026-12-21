@@ -36,6 +36,9 @@ jobs:
           "$RUNNER_TEMP/arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh"
           echo "WEBOS_TOOLCHAIN=$RUNNER_TEMP/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
 
+      - name: meson and ninja (dav1d's build, in tools/build-ffmpeg.sh)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends meson ninja-build
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20

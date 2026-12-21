@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/display.h>
 #include <libswscale/swscale.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -30,7 +31,7 @@ static bool has_extension(const char *name, const char *const *extensions, size_
     return false;
 }
 
-static const char *const FFMPEG_PHOTOS[] = {"jpg", "jpeg", "jpe", "webp", "tif", "tiff"};
+static const char *const FFMPEG_PHOTOS[] = {"jpg", "jpeg", "jpe", "webp", "tif", "tiff", "heic", "heif", "avif"};
 static const char *const STB_PHOTOS[] = {"png", "gif", "bmp"};
 
 bool picture_is_photo(const char *name) {
@@ -122,10 +123,144 @@ static unsigned char *scale_rgba(const unsigned char *rgba, int w, int h, int st
     return out;
 }
 
-/* ---- FFmpeg (JPEG, WebP, TIFF) */
+/* A converter from the decoded picture to RGBA that knows its colours: full range (most photos,
+   which swscale assumes only for the deprecated yuvj formats) and its matrix (BT.709 or BT.601). */
+static struct SwsContext *rgba_converter(const AVFrame *frame, int out_w, int out_h) {
+    struct SwsContext *sws = sws_getContext(frame->width, frame->height, frame->format, out_w, out_h, AV_PIX_FMT_RGBA, SWS_AREA,
+                                            NULL, NULL, NULL);
+    if (!sws) return NULL;
+    int *in_table, *out_table, in_full, out_full, brightness, contrast, saturation;
+    if (sws_getColorspaceDetails(sws, &in_table, &in_full, &out_table, &out_full, &brightness, &contrast, &saturation) >= 0) {
+        if (frame->colorspace != AVCOL_SPC_UNSPECIFIED && frame->colorspace != AVCOL_SPC_RGB)
+            in_table = (int *)sws_getCoefficients(frame->colorspace);
+        if (frame->color_range == AVCOL_RANGE_JPEG) in_full = 1;
+        sws_setColorspaceDetails(sws, in_table, in_full, out_table, out_full, brightness, contrast, saturation);
+    }
+    return sws;
+}
 
-static unsigned char *decode_ffmpeg(const char *path, int max_w, int max_h, int *w, int *h, int *full_w, int *full_h, char *error,
-                                    size_t error_size) {
+/* ---- HEIF and AVIF: rotation, and pictures stored as a grid of tiles */
+
+/* HEIF's own rotation and mirroring (irot, imir) as FFmpeg gives them, as the EXIF orientation code
+   apply_orientation takes; 1 when there is none. */
+static int display_matrix_orientation(const AVPacketSideData *side_data, int count) {
+    const AVPacketSideData *matrix = av_packet_side_data_get(side_data, count, AV_PKT_DATA_DISPLAYMATRIX);
+    if (!matrix || matrix->size < 9 * 4) return 1;
+    const int32_t *values = (const int32_t *)matrix->data;
+    double rotation = av_display_rotation_get(values); /* counter-clockwise, as it should be turned */
+    if (rotation != rotation) return 1;
+    int quarter = ((int)lround(-rotation / 90.0) % 4 + 4) % 4; /* clockwise quarter turns */
+    bool mirrored = (int64_t)values[0] * values[4] - (int64_t)values[1] * values[3] < 0;
+    static const int TURNED[4] = {1, 6, 3, 8}, MIRRORED[4] = {2, 7, 4, 5};
+    return mirrored ? MIRRORED[quarter] : TURNED[quarter];
+}
+
+static void fit_size(int w, int h, int max_w, int max_h, int *out_w, int *out_h);
+
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(61, 7, 100)
+#define HAVE_TILE_GRIDS 1
+
+static AVStream *group_stream(const AVStreamGroup *group, unsigned index) {
+#if LIBAVFORMAT_VERSION_MAJOR >= 63
+    if (index >= group->nb_entries || group->entries[index]->type != AV_STREAM_GROUP_ENTRY_STREAM) return NULL;
+    return group->entries[index]->stream;
+#else
+    return index < group->nb_streams ? group->streams[index] : NULL;
+#endif
+}
+
+static int group_orientation(const AVStreamGroup *group) {
+#if LIBAVFORMAT_VERSION_MAJOR >= 63
+    return display_matrix_orientation(group->coded_side_data, group->nb_coded_side_data);
+#else
+    return display_matrix_orientation(group->params.tile_grid->coded_side_data, group->params.tile_grid->nb_coded_side_data);
+#endif
+}
+
+static const AVStreamGroup *tile_grid(const AVFormatContext *format) {
+    for (unsigned i = 0; i < format->nb_stream_groups; i++)
+        if (format->stream_groups[i]->type == AV_STREAM_GROUP_PARAMS_TILE_GRID) return format->stream_groups[i];
+    return NULL;
+}
+
+/* Each tile is decoded and scaled straight into its place in the fitted picture, so a 12 MP photo
+   never needs a full-size canvas. */
+static unsigned char *decode_tile_grid(AVFormatContext *format, const AVStreamGroup *group, int max_w, int max_h, int *w,
+                                       int *h, int *full_w, int *full_h, char *error, size_t error_size) {
+    const AVStreamGroupTileGrid *grid = group->params.tile_grid;
+    AVStream *first = group_stream(group, 0);
+    if (!first || grid->width <= 0 || grid->height <= 0 || (long long)grid->width * grid->height > 4 * MAX_PIXELS) {
+        snprintf(error, error_size, "unreadable size");
+        return NULL;
+    }
+    *full_w = grid->width, *full_h = grid->height;
+    fit_size(grid->width, grid->height, max_w, max_h, w, h);
+    double scale = (double)*w / grid->width;
+    const AVCodec *codec = avcodec_find_decoder(first->codecpar->codec_id);
+    AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : NULL;
+    unsigned char *canvas = aligned_malloc((size_t)*w * *h * 4);
+    AVPacket *packet = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    unsigned tiles_drawn = 0;
+    if (!decoder || avcodec_parameters_to_context(decoder, first->codecpar) < 0 || avcodec_open2(decoder, codec, NULL) < 0) {
+        snprintf(error, error_size, "can't decode it");
+        goto done;
+    }
+    memset(canvas, 0, (size_t)*w * *h * 4);
+    while (tiles_drawn < grid->nb_tiles && av_read_frame(format, packet) >= 0) {
+        int tile = -1;
+        for (unsigned i = 0; i < grid->nb_tiles && tile < 0; i++) {
+            AVStream *stream = group_stream(group, grid->offsets[i].idx);
+            if (stream && stream->index == packet->stream_index) tile = (int)i;
+        }
+        bool decoded = tile >= 0 && avcodec_send_packet(decoder, packet) >= 0 && avcodec_receive_frame(decoder, frame) == 0;
+        av_packet_unref(packet);
+        if (!decoded) continue;
+        /* the tile's place in the picture (the grid is cropped by its offsets), scaled */
+        double left = (grid->offsets[tile].horizontal - grid->horizontal_offset) * scale;
+        double top = (grid->offsets[tile].vertical - grid->vertical_offset) * scale;
+        int x0 = (int)lround(left), y0 = (int)lround(top);
+        int x1 = (int)lround(left + frame->width * scale), y1 = (int)lround(top + frame->height * scale);
+        if (x1 > x0 && y1 > y0) {
+            unsigned char *scaled = aligned_malloc((size_t)(x1 - x0) * (y1 - y0) * 4);
+            struct SwsContext *sws = rgba_converter(frame, x1 - x0, y1 - y0);
+            if (sws && scaled) {
+                uint8_t *dst[1] = {scaled};
+                int dst_stride[1] = {(x1 - x0) * 4};
+                sws_scale(sws, (const uint8_t *const *)frame->data, frame->linesize, 0, frame->height, dst, dst_stride);
+                for (int row = MAX(0, y0); row < MIN(*h, y1); row++) {
+                    int from = MAX(0, x0), to = MIN(*w, x1);
+                    if (to > from)
+                        memcpy(canvas + ((size_t)row * *w + from) * 4, scaled + ((size_t)(row - y0) * (x1 - x0) + (from - x0)) * 4,
+                               (size_t)(to - from) * 4);
+                }
+            }
+            sws_freeContext(sws);
+            free(scaled);
+        }
+        av_frame_unref(frame);
+        tiles_drawn++;
+    }
+    if (!tiles_drawn) snprintf(error, error_size, "no picture in it");
+done:
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    avcodec_free_context(&decoder);
+    if (!tiles_drawn) {
+        free(canvas);
+        return NULL;
+    }
+    return canvas;
+}
+#endif
+
+/* ---- FFmpeg (JPEG, WebP, TIFF, HEIC, AVIF) */
+
+/* max_w x max_h: the box for the picture as shown. *orientation: in, the EXIF one (JPEG); out, the
+   picture's own rotation when it has one (HEIF, AVIF). It is decoded fitted to the box turned the
+   way the picture is stored. */
+static unsigned char *decode_ffmpeg(const char *path, int max_w, int max_h, int *w, int *h, int *full_w, int *full_h,
+                                    int *orientation, char *error, size_t error_size) {
     AVFormatContext *format = NULL;
     if (media_open(&format, path, NULL) < 0) {
         snprintf(error, error_size, "can't open");
@@ -139,7 +274,25 @@ static unsigned char *decode_ffmpeg(const char *path, int max_w, int max_h, int 
         snprintf(error, error_size, "not a picture");
         goto done;
     }
-    AVStream *stream = format->streams[0];
+#ifdef HAVE_TILE_GRIDS
+    const AVStreamGroup *grid = tile_grid(format);
+    if (grid) {
+        *orientation = group_orientation(grid);
+        bool turned = swaps_sides(*orientation);
+        result = decode_tile_grid(format, grid, turned ? max_h : max_w, turned ? max_w : max_h, w, h, full_w, full_h, error,
+                                  error_size);
+        goto done;
+    }
+#endif
+    /* the picture itself, not a thumbnail or depth map beside it (HEIF, AVIF) */
+    int best = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    AVStream *stream = format->streams[best >= 0 ? best : 0];
+    int own_orientation = display_matrix_orientation(stream->codecpar->coded_side_data, stream->codecpar->nb_coded_side_data);
+    if (own_orientation != 1) *orientation = own_orientation;
+    if (swaps_sides(*orientation)) {
+        int swap = max_w;
+        max_w = max_h, max_h = swap;
+    }
     const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
     if (!codec || !(decoder = avcodec_alloc_context3(codec)) || avcodec_parameters_to_context(decoder, stream->codecpar) < 0) {
         snprintf(error, error_size, "no decoder for it");
@@ -175,8 +328,7 @@ static unsigned char *decode_ffmpeg(const char *path, int max_w, int max_h, int 
         goto done;
     }
     fit_size(frame->width, frame->height, max_w, max_h, w, h);
-    struct SwsContext *sws = sws_getContext(frame->width, frame->height, frame->format, *w, *h, AV_PIX_FMT_RGBA, SWS_AREA, NULL,
-                                            NULL, NULL);
+    struct SwsContext *sws = rgba_converter(frame, *w, *h);
     if (!sws) {
         snprintf(error, error_size, "can't convert it");
         goto done;
@@ -244,9 +396,9 @@ unsigned char *picture_load(const char *path, int max_w, int max_h, int *w, int 
         }
         orientation = jpeg_orientation(bytes, size);
     }
+    unsigned char *rgba = ffmpeg ? decode_ffmpeg(path, max_w, max_h, w, h, full_w, full_h, &orientation, error, error_size) : NULL;
     /* a sideways photo is fitted after turning: its box is the other way round while decoding */
     int box_w = swaps_sides(orientation) ? max_h : max_w, box_h = swaps_sides(orientation) ? max_w : max_h;
-    unsigned char *rgba = ffmpeg ? decode_ffmpeg(path, box_w, box_h, w, h, full_w, full_h, error, error_size) : NULL;
     if (!rgba && bytes) rgba = decode_stb(bytes, size, box_w, box_h, w, h, full_w, full_h, error, error_size);
     free(bytes);
     if (rgba && swaps_sides(orientation)) {

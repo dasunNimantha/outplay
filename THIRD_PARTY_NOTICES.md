@@ -8,6 +8,7 @@ package, under `licenses/`) and beside the fonts in `assets/fonts/`.
 |---|---|---|---|---|
 | FFmpeg (libavformat, libavcodec, libavutil, libswresample, libswscale) | 9.1 | LGPL-2.1 or later (no GPL or non-free parts enabled) | shared libraries in the package's `lib/`, named `lib*_outplay.so` | https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz, built by `tools/build-ffmpeg.sh` |
 | FFmpeg (libavcodec, libavutil: the H.264 decoder) | 9.1 | LGPL-2.1 or later (no GPL or non-free parts enabled) | statically linked into `outplay-vdec`, the 64-bit video decoder helper | https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz, built by `tools/build-vdec.sh` |
+| dav1d | 1.5.5 | BSD-2-Clause | statically linked into the bundled libavcodec, to decode AV1 pictures (AVIF photos) | https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz, built by `tools/build-ffmpeg.sh` |
 | libsmb2 | 6.3 | LGPL-2.1 or later | statically linked, for SMB shares on TVs without root | https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-6.3.tar.gz, built by `tools/build-deps.sh` |
 | libnfs | 7.0.3 | library: LGPL-2.1 or later; protocol files: simplified BSD | statically linked, for NFS exports on TVs without root | https://github.com/sahlberg/libnfs/archive/refs/tags/libnfs-7.0.3.tar.gz, built by `tools/build-deps.sh` |
 | cJSON | 1.7.18 | MIT | compiled in (`third_party/cJSON.c`) | https://github.com/DaveGamble/cJSON |
