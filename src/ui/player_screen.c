@@ -1019,21 +1019,45 @@ typedef struct {
     const char *action;
 } KeyHint;
 
-static void draw_key_hints(float right, float y) {
+#define KEY_HINT_GAP 34.0f
+#define KEY_HINT_SIZE 24.0f
+
+/* The hints shown now (the skip as Settings has it; Chapters only when there are any). */
+static int key_hints(KeyHint *hints, char *skip_label, size_t skip_size) {
     const PlayerStatus *s = &g.status;
-    KeyHint hints[4] = {{{ICON_BACK, ICON_FORWARD}, 2, NULL, "30 s"},
+    snprintf(skip_label, skip_size, "%d s", settings()->seek_step_s);
+    KeyHint all[4] = {{{ICON_BACK, ICON_FORWARD}, 2, NULL, skip_label},
                         {{ICON_PLAY}, 0, "OK", s->paused || s->state == PLAYER_ENDED ? "Play" : "Pause"},
                         {{ICON_UP, ICON_DOWN}, 2, NULL, "Quick settings"},
                         {{ICON_PLAY}, 0, "CH", "Chapters"}};
     int count = s->chapter_count > 1 ? 4 : 3;
-    const float cap_h = 40, icon_cap_w = 40, gap = 34, size = 24;
-    float widths[4], total = 0;
-    for (int i = 0; i < count; i++) {
-        float caps = hints[i].icon_count ? hints[i].icon_count * (icon_cap_w + 6) - 6 : text_width(FONT_BOLD, 20, hints[i].key) + 24;
-        widths[i] = caps + 12 + text_width(FONT_SEMIBOLD, size, hints[i].action);
-        total += widths[i] + (i ? gap : 0);
-    }
-    float x = right - total;
+    memcpy(hints, all, sizeof all);
+    return count;
+}
+
+static float key_hint_width(const KeyHint *hint) {
+    float caps = hint->icon_count ? hint->icon_count * (40 + 6) - 6 : text_width(FONT_BOLD, 20, hint->key) + 24;
+    return caps + 12 + text_width(FONT_SEMIBOLD, KEY_HINT_SIZE, hint->action);
+}
+
+/* How wide the hints are, for what shares their row (the title). */
+static float key_hints_width(void) {
+    KeyHint hints[4];
+    char skip_label[16];
+    int count = key_hints(hints, skip_label, sizeof skip_label);
+    float total = 0;
+    for (int i = 0; i < count; i++) total += key_hint_width(&hints[i]) + (i ? KEY_HINT_GAP : 0);
+    return total;
+}
+
+static void draw_key_hints(float right, float y) {
+    KeyHint hints[4];
+    char skip_label[16];
+    int count = key_hints(hints, skip_label, sizeof skip_label);
+    const float cap_h = 40, icon_cap_w = 40, gap = KEY_HINT_GAP, size = KEY_HINT_SIZE;
+    float widths[4];
+    for (int i = 0; i < count; i++) widths[i] = key_hint_width(&hints[i]);
+    float x = right - key_hints_width();
     for (int i = 0; i < count; i++) {
         float cap_x = x;
         if (hints[i].icon_count) {
@@ -1057,8 +1081,12 @@ static void draw_key_hints(float right, float y) {
 static void draw_bottom_bar(int64_t position) {
     const PlayerStatus *s = &g.status;
     gfx_gradient(0, UI_H - 360, UI_W, 360, HEX(0x00000000), HEX(0x000000D8), true);
-    /* the file name, then a round play/pause button beside the bar, as in Home Hub's players */
-    text_draw_fit(FONT_DISPLAY, 38, 80, UI_H - 250, UI_W - 600, 0, COLOR_TEXT, g.title);
+    /* the file name, then a round play/pause button beside the bar, as in Home Hub's players; the
+       name shares its row with the key hints, so it ends before them (all of the row when the menu
+       hides them) */
+    bool hints_shown = g.menu_slide.value < 0.01f;
+    float title_w = UI_W - 80 - 80 - (hints_shown ? key_hints_width() + 48 : 0);
+    text_draw_fit(FONT_DISPLAY, 38, 80, UI_H - 250, title_w, 0, COLOR_TEXT, g.title);
     const float button = 84, button_x = 80, row_y = UI_H - 170, mid = row_y + button / 2;
     gfx_shadow(button_x, row_y + 4, button, button, button / 2, 20, HEX(0x00000080));
     gfx_rrect(button_x, row_y, button, button, button / 2, COLOR_FOCUS);
