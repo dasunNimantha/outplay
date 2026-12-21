@@ -47,7 +47,7 @@ the `.ipk` and publishes it.
 ## How it plays
 
 ```
-file / URL ─► FFmpeg demux (bundled FFmpeg 5.1) ─────────┬─► video ─► TV hardware decoder (StarfishMediaAPIs, BUFFERSTREAM)
+file / URL ─► FFmpeg demux (bundled FFmpeg 9.1) ─────────┬─► video ─► TV hardware decoder (StarfishMediaAPIs, BUFFERSTREAM)
                                                           ├─► audio ─► TV decoder (AAC, AC3, E-AC3, Opus, MP3)
                                                           │          └► decoded here ─► stereo PCM ─► TV pipeline (DTS, TrueHD, FLAC, …)
                                                           └─► subtitles ─► decoded here ─► drawn over the video (GLES)
@@ -210,7 +210,7 @@ The TV scripts (`tools/install.sh`, `tools/tv.sh`) need `TV_SSH=root@<tv address
 environment or in `tools/local.env`.
 
 ```sh
-tools/build-ffmpeg.sh   # once: cross-compiles FFmpeg 5.1.6 (checksum-pinned, LGPL) into build-ffmpeg/install
+tools/build-ffmpeg.sh   # once: cross-compiles FFmpeg 9.1 (checksum-pinned, LGPL) into build-ffmpeg/install
 tools/build-vdec.sh     # once: the 64-bit video decoder helper with FFmpeg 9.1 (Bootlin's aarch64 toolchain, both checksum-pinned)
 tools/build-deps.sh tv  # once: libsmb2 6.3 and libnfs 7.0.3 (checksum-pinned) into build-deps/tv
 tools/build-deps.sh host # once: the same for the laptop preview and tests
@@ -301,7 +301,7 @@ A launch parameter `{"target":"<path or URL>"}` plays straight away; Back then q
 
 ## Licences
 
-Outplay is GPLv3 (`LICENSE`). It carries FFmpeg 5.1.6 and 9.1, libsmb2 and libnfs (LGPL-2.1), cJSON (MIT),
+Outplay is GPLv3 (`LICENSE`). It carries FFmpeg 9.1, libsmb2 and libnfs (LGPL-2.1), cJSON (MIT),
 stb (MIT / public domain) and the Nunito Sans, Inter, JetBrains Mono and Noto Sans fonts (SIL OFL);
 `THIRD_PARTY_NOTICES.md` lists them with their sources, and the licence texts are in `licenses/` and
 in the package. LG's libraries and font are the TV's own and aren't distributed.

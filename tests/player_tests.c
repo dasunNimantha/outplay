@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/player/ffmpeg_compat.h"
 #include "../src/player/media_info.h"
 #include "../src/player/video_frames.h"
 #include "../src/player/spectrum.h"
@@ -84,7 +85,7 @@ static void test_payload_aac_and_opus(void) {
     const uint8_t he_aac[] = {0x13, 0x10, 0x56, 0xE5, 0x98};
     LoadParams aac = {.app_id = "a", .window_id = "w", .video_codec = "H264", .width = 1920, .height = 1080,
                       .audio_codec = "AAC", .audio_codec_id = AV_CODEC_ID_AAC, .audio_channels = 6,
-                      .audio_sample_rate = 48000, .audio_profile = FF_PROFILE_AAC_HE, .audio_extradata = he_aac,
+                      .audio_sample_rate = 48000, .audio_profile = PROFILE_AAC_HE, .audio_extradata = he_aac,
                       .audio_extradata_size = 5};
     char *payload = build_load_payload(&aac);
     CHECK_CONTAINS(payload, "\"aacInfo\":{\"channels\":6,\"format\":\"raw\",\"frequency\":24.000,\"profile\":5}");

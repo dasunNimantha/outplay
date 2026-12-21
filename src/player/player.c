@@ -24,6 +24,7 @@
 #include "../core/util.h"
 #include "../library/media_open.h"
 #include "../library/vfs.h"
+#include "ffmpeg_compat.h"
 #include "media_info.h"
 #include "pipeline.h"
 #include "spectrum.h"
@@ -280,7 +281,7 @@ static void describe_track(const AVStream *st, char *out, size_t size) {
     const AVDictionaryEntry *title = av_dict_get(st->metadata, "title", NULL, 0);
     const char *name = lang && strcmp(lang->value, "und") != 0 ? language_name(lang->value) : "Unknown language";
     char format[48];
-    const char *channels = st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO ? channel_desc(st->codecpar->channels) : "";
+    const char *channels = st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO ? channel_desc(st->codecpar->ch_layout.nb_channels) : "";
     snprintf(format, sizeof format, "%s%s%s", format_name(st->codecpar->codec_id), *channels ? " " : "", channels);
     bool title_adds = title && *title->value && !strstr(format, title->value) && !strstr(title->value, format);
     snprintf(out, size, "%s · %s%s%s", name, format, title_adds ? " · " : "", title_adds ? title->value : "");
@@ -410,7 +411,7 @@ static bool stream_params_known(const AVStream *st) {
     const AVCodecParameters *par = st->codecpar;
     if (par->codec_id == AV_CODEC_ID_NONE) return false;
     if (par->codec_type == AVMEDIA_TYPE_VIDEO) return par->width > 0 && par->height > 0;
-    if (par->codec_type == AVMEDIA_TYPE_AUDIO) return par->sample_rate > 0 && par->channels > 0;
+    if (par->codec_type == AVMEDIA_TYPE_AUDIO) return par->sample_rate > 0 && par->ch_layout.nb_channels > 0;
     return true;
 }
 
@@ -487,8 +488,7 @@ static AVCodecContext *new_ac3_encoder(int sample_rate) {
     if (!codec) return NULL;
     AVCodecContext *encoder = avcodec_alloc_context3(codec);
     encoder->sample_rate = sample_rate;
-    encoder->channel_layout = AV_CH_LAYOUT_5POINT1;
-    encoder->channels = 6;
+    av_channel_layout_copy(&encoder->ch_layout, &(AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1);
     encoder->sample_fmt = AV_SAMPLE_FMT_FLTP;
     encoder->bit_rate = REENCODE_BIT_RATE;
     encoder->time_base = (AVRational){1, sample_rate};
@@ -505,8 +505,7 @@ static bool open_ac3_encoder(SoftwareAudio *sa) {
     sa->encoder_frame = av_frame_alloc();
     sa->encoder_frame->nb_samples = encoder->frame_size;
     sa->encoder_frame->format = AV_SAMPLE_FMT_FLTP;
-    sa->encoder_frame->channel_layout = AV_CH_LAYOUT_5POINT1;
-    sa->encoder_frame->channels = 6;
+    av_channel_layout_copy(&sa->encoder_frame->ch_layout, &(AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1);
     sa->encoder_frame->sample_rate = sa->out_rate;
     av_frame_get_buffer(sa->encoder_frame, 0);
     sa->encoded = av_packet_alloc();
@@ -536,8 +535,8 @@ static bool open_software_audio(Player *p, bool surround) {
     int in_rate = sa->decoder->sample_rate;
     sa->out_rate = in_rate == 44100 || in_rate == 48000 ? in_rate : 48000;
     sa->out_channels = 2;
-    if (surround && sa->decoder->channels > 2 && !open_ac3_encoder(sa))
-        LOGI(TAG, "no AC3 encoder: %d-channel sound goes out as stereo", sa->decoder->channels);
+    if (surround && sa->decoder->ch_layout.nb_channels > 2 && !open_ac3_encoder(sa))
+        LOGI(TAG, "no AC3 encoder: %d-channel sound goes out as stereo", sa->decoder->ch_layout.nb_channels);
     return true;
 }
 
@@ -545,12 +544,16 @@ static bool open_software_audio(Player *p, bool surround) {
    layout and sample format then. */
 static bool ensure_resampler(SoftwareAudio *sa, const AVFrame *frame) {
     if (sa->resampler) return true;
-    int64_t in_layout = frame->channel_layout ? (int64_t)frame->channel_layout : av_get_default_channel_layout(frame->channels);
-    int64_t out_layout = sa->encoder ? (int64_t)AV_CH_LAYOUT_5POINT1 : (int64_t)AV_CH_LAYOUT_STEREO;
+    /* a layout the decoder left unspecified (only a channel count): the usual one for that count */
+    AVChannelLayout in_layout;
+    if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) av_channel_layout_default(&in_layout, frame->ch_layout.nb_channels);
+    else av_channel_layout_copy(&in_layout, &frame->ch_layout);
+    AVChannelLayout out_layout = sa->encoder ? (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1 : (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
     enum AVSampleFormat out_format = sa->encoder ? AV_SAMPLE_FMT_FLTP : AV_SAMPLE_FMT_S16;
-    sa->resampler = swr_alloc_set_opts(NULL, out_layout, out_format, sa->out_rate, in_layout,
-                                       (enum AVSampleFormat)frame->format, frame->sample_rate, 0, NULL);
-    if (!sa->resampler || swr_init(sa->resampler) < 0) {
+    int allocated = swr_alloc_set_opts2(&sa->resampler, &out_layout, out_format, sa->out_rate, &in_layout,
+                                        (enum AVSampleFormat)frame->format, frame->sample_rate, 0, NULL);
+    av_channel_layout_uninit(&in_layout);
+    if (allocated < 0 || !sa->resampler || swr_init(sa->resampler) < 0) {
         swr_free(&sa->resampler);
         return false;
     }
@@ -728,7 +731,7 @@ static int video_bit_depth(const AVCodecParameters *par) {
     const uint8_t *header = par->extradata;
     if (par->codec_id == AV_CODEC_ID_HEVC && par->extradata_size > 22 && header[0] == 1) return 8 + (header[21] & 7);
     if (par->codec_id == AV_CODEC_ID_H264 && par->extradata_size > 1 && header[0] == 1 && header[1] == 110) return 10;
-    if (par->profile == FF_PROFILE_HEVC_MAIN_10 || par->profile == FF_PROFILE_VP9_2 || par->profile == FF_PROFILE_VP9_3) return 10;
+    if (par->profile == PROFILE_HEVC_MAIN_10 || par->profile == PROFILE_VP9_2 || par->profile == PROFILE_VP9_3) return 10;
     return 8;
 }
 
@@ -773,10 +776,10 @@ static void describe_streams(Player *p) {
     if (p->video) describe_video(p);
     if (p->audio) {
         const AVCodecParameters *a = p->audio->codecpar;
-        snprintf(s->audio_desc, sizeof s->audio_desc, "%s %s · %s", format_name(a->codec_id), channel_desc(a->channels),
+        snprintf(s->audio_desc, sizeof s->audio_desc, "%s %s · %s", format_name(a->codec_id), channel_desc(a->ch_layout.nb_channels),
                  p->soft_audio.encoder ? "decoded by Outplay, sent as Dolby Digital 5.1"
                  : p->audio_in_software ? "decoded by Outplay" : "TV decoder");
-        const char *channels = channel_desc(a->channels);
+        const char *channels = channel_desc(a->ch_layout.nb_channels);
         snprintf(s->audio_format, sizeof s->audio_format, "%s%s%s", format_name(a->codec_id), *channels ? " " : "", channels);
         s->audio_in_software = p->audio_in_software;
         s->audio_reencoded = p->soft_audio.encoder != NULL;
@@ -1276,7 +1279,7 @@ static bool load_pipeline(Player *p, int64_t first_pts_ns) {
             params.audio_sample_rate = p->soft_audio.out_rate;
         } else {
             params.audio_codec = hw_audio_codec_name(a->codec_id);
-            params.audio_channels = a->channels;
+            params.audio_channels = a->ch_layout.nb_channels;
             params.audio_sample_rate = a->sample_rate;
             params.audio_profile = a->profile;
             params.audio_extradata = a->extradata;

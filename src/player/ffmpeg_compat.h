@@ -1,0 +1,19 @@
+#pragma once
+/* Names that moved between the FFmpeg versions Outplay builds with: the TV's bundled one, and the
+   laptop's for the tests and preview. */
+#include <libavcodec/avcodec.h>
+
+/* FFmpeg 6.1 renamed FF_PROFILE_* to AV_PROFILE_*; 8.0 dropped the old names. */
+#ifdef AV_PROFILE_HEVC_MAIN_10
+#define PROFILE_HEVC_MAIN_10 AV_PROFILE_HEVC_MAIN_10
+#define PROFILE_VP9_2 AV_PROFILE_VP9_2
+#define PROFILE_VP9_3 AV_PROFILE_VP9_3
+#define PROFILE_AAC_HE AV_PROFILE_AAC_HE
+#define PROFILE_AAC_HE_V2 AV_PROFILE_AAC_HE_V2
+#else
+#define PROFILE_HEVC_MAIN_10 FF_PROFILE_HEVC_MAIN_10
+#define PROFILE_VP9_2 FF_PROFILE_VP9_2
+#define PROFILE_VP9_3 FF_PROFILE_VP9_3
+#define PROFILE_AAC_HE FF_PROFILE_AAC_HE
+#define PROFILE_AAC_HE_V2 FF_PROFILE_AAC_HE_V2
+#endif

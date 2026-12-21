@@ -7,8 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION=5.1.6
-SHA256=f4fa066278f7a47feab316fef905f4db0d5e9b589451949740f83972b30901bd
+VERSION=9.1
+SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 TC=${WEBOS_TOOLCHAIN:-$HOME/webos-toolchain/arm-webos-linux-gnueabi_sdk-buildroot}
 SYSROOT=$TC/arm-webos-linux-gnueabi/sysroot
 WORK=$PWD/build-ffmpeg
@@ -51,7 +51,7 @@ PY
     --cross-prefix="$TC/bin/arm-webos-linux-gnueabi-" --sysroot="$SYSROOT" \
     --enable-shared --disable-static --build-suffix=_outplay \
     --disable-programs --disable-doc --disable-debug \
-    --disable-avdevice --disable-avfilter --disable-postproc \
+    --disable-avdevice --disable-avfilter \
     --disable-encoders --enable-encoder=ac3 --disable-muxers --disable-devices --disable-filters --disable-hwaccels --disable-outdevs --disable-indevs \
     --disable-protocols --enable-protocol=file,pipe,http,tcp \
     --disable-autodetect --enable-zlib \
