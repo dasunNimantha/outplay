@@ -101,12 +101,12 @@ Outplay looks like webOS's Home Hub, so it feels built into the TV.
   in `prefs.json` (`src/ui/settings.c`, `src/ui/settings_pages.c`). With the Magic Remote, pointing
   focuses a row and a click opens a section or changes a value (‹ lowers it), and "Settings" in a
   page's title goes back to the menu:
-  - **Appearance:** OK on Theme opens the theme cards: Sky (the default deep blue), Graphite,
-    Slate, Dusk, Aurora and Ember, each previewed in its own colours. Text on accent buttons is
-    white or near-black, whichever keeps it readable on that accent (`src/ui/theme.c`).
+  - **Appearance:** the theme cards: Sky (the default deep blue), Graphite, Slate, Dusk, Aurora and
+    Ember, each previewed in its own colours. Text on accent buttons is white or near-black,
+    whichever keeps it readable on that accent (`src/ui/theme.c`).
   - **Subtitles:** colour (six presets), size (also in Quick settings), background (outline,
     shadow or a dark box) and a preferred language (or off, which still shows a forced track's
-    lines), with a live sample.
+    lines), beside a small picture of the screen with the subtitles on it at the size they will be.
     The look applies to text subtitles; picture subtitles (PGS, VobSub) keep their own.
   - **Playback:** a preferred audio language, the ←/→ skip (10, 30 or 60 s) and whether Up Next
     plays the next episode.

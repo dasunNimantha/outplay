@@ -17,7 +17,6 @@
 #include "theme.h"
 
 typedef enum {
-    ROW_THEME,
     ROW_SUBTITLE_COLOUR,
     ROW_SUBTITLE_SIZE,
     ROW_SUBTITLE_BACKGROUND,
@@ -37,11 +36,11 @@ typedef enum { PAGE_APPEARANCE, PAGE_SUBTITLES, PAGE_PLAYBACK, PAGE_ABOUT, PAGE_
 
 static const struct {
     const char *title;
-    bool sample; /* the subtitle sample above the rows */
+    bool preview; /* the subtitle preview beside the rows */
     SettingsRow rows[MAX_PAGE_ROWS];
     int row_count;
 } PAGES[PAGE_COUNT] = {
-    [PAGE_APPEARANCE] = {"Appearance", false, {ROW_THEME}, 1},
+    [PAGE_APPEARANCE] = {"Appearance", false, {0}, 0}, /* the theme cards, which the browser shows */
     [PAGE_SUBTITLES] = {"Subtitles", true, {ROW_SUBTITLE_COLOUR, ROW_SUBTITLE_SIZE, ROW_SUBTITLE_BACKGROUND, ROW_SUBTITLE_LANGUAGE}, 4},
     [PAGE_PLAYBACK] = {"Playback", false, {ROW_AUDIO_LANGUAGE, ROW_SEEK_STEP, ROW_UP_NEXT}, 3},
     [PAGE_ABOUT] = {"About", false, {ROW_VERSION, ROW_DECODING, ROW_LICENCE, ROW_SOURCE}, 4},
@@ -49,8 +48,10 @@ static const struct {
 
 #define ROW_H 100.0f
 #define ROW_GAP 12.0f
-#define SAMPLE_H 220.0f
-#define SAMPLE_GAP 26.0f
+/* the preview: a picture of the screen, at 16:9 */
+#define PREVIEW_W 720.0f
+#define PREVIEW_H (PREVIEW_W * 9 / 16)
+#define PREVIEW_GAP 40.0f
 #define ARROW_REACH 36.0f /* a click this close to a row's ‹ lowers its value */
 #define TITLE_SIZE 44.0f
 
@@ -61,7 +62,7 @@ static struct {
     bool about_read;
     char version[32], decoding[96];
     /* where things were last drawn, for the pointer */
-    float x, top, width, title_x, title_y, crumb_w;
+    float x, top, width, rows_w, title_x, title_y, crumb_w;
     float lower_arrow_x[MAX_PAGE_ROWS]; /* each row's ‹, or 0 */
 } s;
 
@@ -114,15 +115,14 @@ static void read_about(void) {
 
 /* ---- rows */
 
-/* ←/→ change it in place; Theme opens the chooser instead; About's rows only say. */
-static bool row_adjustable(SettingsRow row) { return row > ROW_THEME && row < ROW_VERSION; }
+/* ←/→ change it in place; About's rows only say. */
+static bool row_adjustable(SettingsRow row) { return row < ROW_VERSION; }
 
 
 static void row_text(SettingsRow row, const char **title, char *value, size_t size) {
     const Settings *v = settings();
     value[0] = 0;
     switch (row) {
-    case ROW_THEME: *title = "Theme", snprintf(value, size, "%s", g_theme->name); break;
     case ROW_SUBTITLE_COLOUR: *title = "Colour", snprintf(value, size, "%s", settings_colour_name(v->subtitle_colour)); break;
     case ROW_SUBTITLE_SIZE:
         *title = "Size", snprintf(value, size, "%d%%", (int)(v->subtitle_scale * 100 + 0.5f));
@@ -203,8 +203,12 @@ static void page_summary(Page page, char *out, size_t size) {
     }
 }
 
-static void open_page(Page page) {
-    s.on_page = true, s.page = page, s.focus = 0;
+/* Appearance is the theme cards: the browser opens them in its place. */
+static SettingsAction open_page(Page page) {
+    s.page = page;
+    if (page == PAGE_APPEARANCE) return SETTINGS_OPEN_THEMES;
+    s.on_page = true, s.focus = 0;
+    return SETTINGS_HANDLED;
 }
 
 static void back_to_menu(void) { s.on_page = false; } /* s.page stays: the menu focuses the section left */
@@ -213,17 +217,14 @@ void settings_pages_reset(void) {
     s.on_page = false, s.page = PAGE_APPEARANCE, s.focus = 0;
 }
 
-void settings_pages_focus_theme(void) {
-    open_page(PAGE_APPEARANCE);
+void settings_pages_focus_appearance(void) {
+    s.on_page = false, s.page = PAGE_APPEARANCE;
 }
 
 /* ←/→ or OK (+1) on the focused row of a page. */
 static SettingsAction press_row(int direction) {
     SettingsRow row = row_at(s.focus);
-    if (row == ROW_THEME) {
-        if (direction > 0) return SETTINGS_OPEN_THEMES;
-        back_to_menu();
-    } else if (row_adjustable(row)) {
+    if (row_adjustable(row)) {
         adjust(row, direction);
     } else if (direction < 0) {
         back_to_menu(); /* ← on a row with nothing to change goes back, as Back does */
@@ -237,9 +238,7 @@ SettingsAction settings_pages_key(const KeyPress *kp) {
         case K_UP: s.page = (Page)MAX(0, (int)s.page - 1); break;
         case K_DOWN: s.page = (Page)MIN(PAGE_COUNT - 1, (int)s.page + 1); break;
         case K_RIGHT:
-        case K_OK:
-            if (!kp->repeat) open_page(s.page);
-            break;
+        case K_OK: return kp->repeat ? SETTINGS_HANDLED : open_page(s.page);
         case K_LEFT:
         case K_BACK: return SETTINGS_LEAVE;
         default: break;
@@ -262,8 +261,8 @@ SettingsAction settings_pages_key(const KeyPress *kp) {
 
 /* ---- layout, shared by drawing and the pointer */
 
-static float sample_height(void) { return s.on_page && PAGES[s.page].sample ? SAMPLE_H + SAMPLE_GAP : 0; }
-static float row_top(int index) { return s.top + sample_height() + index * (ROW_H + ROW_GAP); }
+static bool has_preview(void) { return s.on_page && PAGES[s.page].preview; }
+static float row_top(int index) { return s.top + index * (ROW_H + ROW_GAP); }
 static int visible_rows(void) { return s.on_page ? row_count() : PAGE_COUNT; }
 
 bool settings_pages_title_root_at(float x, float y) {
@@ -276,14 +275,13 @@ SettingsAction settings_pages_pointer(float x, float y, bool click) {
         if (click) back_to_menu();
         return SETTINGS_HANDLED;
     }
-    if (x < s.x || x > s.x + s.width) return SETTINGS_OUTSIDE;
+    if (x < s.x || x > s.x + s.rows_w) return SETTINGS_OUTSIDE;
     for (int i = 0; i < visible_rows(); i++) {
         float top = row_top(i);
         if (y < top || y > top + ROW_H) continue;
         if (!s.on_page) {
             s.page = (Page)i;
-            if (click) open_page((Page)i);
-            return SETTINGS_HANDLED;
+            return click ? open_page((Page)i) : SETTINGS_HANDLED;
         }
         s.focus = i;
         if (!click) return SETTINGS_HANDLED;
@@ -297,14 +295,32 @@ SettingsAction settings_pages_pointer(float x, float y, bool click) {
 
 /* ---- drawing */
 
-/* A frame of film behind a sample line, drawn the way the player draws subtitles. */
-static void draw_sample(float x, float y, float w) {
-    gfx_rrect_hgradient(x, y, w, SAMPLE_H, 26, HEX(0x3A4F6BFF), HEX(0xC9A27AFF));
-    gfx_gradient(x, y + SAMPLE_H * 0.45f, w, SAMPLE_H * 0.55f, HEX(0x00000000), HEX(0x00000066), true);
-    /* large sizes outgrow the strip: kept inside it */
-    gfx_clip(x, y, w, SAMPLE_H);
-    subtitle_text_draw("Subtitles look like this", x + 40, w - 80, y + SAMPLE_H - 30);
+/* A rolling hill in a w x h picture: a wide stadium centred at `centre`, its top at `top` (both
+   fractions of the picture), `width` wide, mostly below the picture. */
+static void hill(float x, float y, float w, float h, float centre, float top, float width, Color colour) {
+    float hill_w = width * w;
+    gfx_rrect(x + (centre - width / 2) * w, y + top * h, hill_w, h * 1.2f, hill_w / 2, colour);
+}
+
+/* A picture of the screen: a landscape at dusk, the subtitles on it at the size they will be shown
+   (the player draws them across the width less 160 on each side, their foot at 92% of the height). */
+static void draw_preview(float x, float y) {
+    const float w = PREVIEW_W, h = PREVIEW_H, scale = PREVIEW_W / UI_W;
+    gfx_shadow(x, y + 14, w, h, 22, 40, HEX(0x00000070));
+    gfx_clip(x, y, w, h);
+    gfx_gradient(x, y, w, h * 0.62f, HEX(0x1B2350FF), HEX(0xE0866AFF), true);
+    gfx_gradient(x, y + h * 0.62f, w, h * 0.38f, HEX(0xE0866AFF), HEX(0x3A2440FF), true);
+    gfx_shadow(x + w * 0.66f - 60, y + h * 0.52f - 60, 120, 120, 60, 70, HEX(0xFFC98A90)); /* the sun's glow */
+    gfx_rrect(x + w * 0.66f - 26, y + h * 0.52f - 26, 52, 52, 26, HEX(0xFFE2B4FF));
+    hill(x, y, w, h, 0.18f, 0.56f, 0.9f, HEX(0x5A3A63FF));
+    hill(x, y, w, h, 0.82f, 0.60f, 0.8f, HEX(0x4A3058FF));
+    hill(x, y, w, h, 0.45f, 0.70f, 1.1f, HEX(0x2C1E3CFF));
+    hill(x, y, w, h, 0.95f, 0.78f, 0.7f, HEX(0x1E1530FF));
+    gfx_gradient(x, y + h * 0.55f, w, h * 0.45f, HEX(0x00000000), HEX(0x00000059), true);
+    subtitle_text_draw_scaled("Subtitles look like this", x + 160 * scale, w - 320 * scale, y + h * 0.92f, scale);
     gfx_clip(0, 0, 0, 0);
+    gfx_rrect_stroke(x, y, w, h, 4, 2, HEX(0xFFFFFF2A));
+    text_draw_fit(FONT_SEMIBOLD, 22, x, y + h + 22, w, 1, COLOR_FAINT, "As big as they will be on screen");
 }
 
 static void draw_row_box(float x, float y, float w, bool focused) {
@@ -352,35 +368,35 @@ void settings_pages_draw_title(float x, float y, bool themes) {
     s.crumb_w = root_w;
     float after = x + root_w + 18;
     icon_draw(ICON_FORWARD, after + 12, y + TITLE_SIZE * 0.62f, 26, COLOR_FAINT);
-    text_draw(FONT_DISPLAY, TITLE_SIZE, after + 42, y, COLOR_TEXT, themes ? "Theme" : PAGES[s.page].title);
+    text_draw(FONT_DISPLAY, TITLE_SIZE, after + 42, y, COLOR_TEXT, themes ? PAGES[PAGE_APPEARANCE].title : PAGES[s.page].title);
 }
 
 void settings_pages_draw(float x, float top, float width, bool focused) {
     if (!s.about_read) read_about(), s.about_read = true;
     s.x = x, s.top = top, s.width = width;
+    s.rows_w = has_preview() ? width - PREVIEW_W - PREVIEW_GAP : width;
     if (!s.on_page) {
         for (int i = 0; i < PAGE_COUNT; i++) {
             char summary[160];
             page_summary((Page)i, summary, sizeof summary);
-            draw_row(x, row_top(i), width, PAGES[i].title, summary, focused && (int)s.page == i, false, true, NULL);
+            draw_row(x, row_top(i), s.rows_w, PAGES[i].title, summary, focused && (int)s.page == i, false, true, NULL);
         }
         return;
     }
-    if (PAGES[s.page].sample) draw_sample(x, top, width);
+    if (has_preview()) draw_preview(x + s.rows_w + PREVIEW_GAP, top);
     for (int i = 0; i < row_count(); i++) {
         SettingsRow row = row_at(i);
         const char *title = "";
         char value[160];
         row_text(row, &title, value, sizeof value);
         Color swatch = settings_colour(settings()->subtitle_colour);
-        s.lower_arrow_x[i] = draw_row(x, row_top(i), width, title, value, focused && i == s.focus, row_adjustable(row),
-                                      row == ROW_THEME, row == ROW_SUBTITLE_COLOUR ? &swatch : NULL);
+        s.lower_arrow_x[i] = draw_row(x, row_top(i), s.rows_w, title, value, focused && i == s.focus, row_adjustable(row),
+                                      false, row == ROW_SUBTITLE_COLOUR ? &swatch : NULL);
     }
 }
 
 const char *settings_pages_hint(void) {
     if (!s.on_page) return "OK: open    ·    Back: the rail";
     if (s.page == PAGE_ABOUT) return "Back: Settings";
-    if (s.page == PAGE_APPEARANCE) return "OK: choose a theme    ·    Back: Settings";
     return "Left / Right: change    ·    Back: Settings";
 }

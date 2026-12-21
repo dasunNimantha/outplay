@@ -1191,7 +1191,7 @@ static void open_theme_chooser(void) {
 static void close_theme_chooser(void) {
     g.theme_chooser = false;
     g.zone = ZONE_SETTINGS;
-    settings_pages_focus_theme();
+    settings_pages_focus_appearance();
 }
 
 static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
@@ -1204,7 +1204,7 @@ static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     g.dirty = true;
     if (kp->key == K_BACK || kp->key == K_EXIT) {
         if (kp->repeat) return BROWSER_NOTHING;
-        if (g.zone == ZONE_CARDS && g.theme_chooser && kp->key == K_BACK) { /* the chooser goes back to Appearance */
+        if (g.zone == ZONE_CARDS && g.theme_chooser && kp->key == K_BACK) { /* the theme cards go back to the menu */
             close_theme_chooser();
             return BROWSER_NOTHING;
         }
@@ -1985,7 +1985,7 @@ static void draw_home(void) {
     for (int i = 0; i < card_count; i++) editable |= cards[i] >= 0 && g.sources.items[cards[i]].source_index >= 0;
     if (g.rail == RAIL_SETTINGS)
         text_draw(FONT_SEMIBOLD, 23, MAIN_X, UI_H - 70, COLOR_FAINT,
-                  g.theme_chooser ? "OK: use a theme    ·    Back: Appearance" : settings_pages_hint());
+                  g.theme_chooser ? "OK: use a theme    ·    Back: Settings" : settings_pages_hint());
     if (g.rail == RAIL_NETWORK && editable) {
         gfx_rrect(MAIN_X, UI_H - 66, 22, 22, 11, HEX(0xE5484DFF));
         text_draw(FONT_SEMIBOLD, 23, MAIN_X + 36, UI_H - 70, COLOR_FAINT, "Red button: edit or remove a source you added");
