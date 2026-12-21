@@ -125,9 +125,9 @@ static unsigned char *scale_rgba(const unsigned char *rgba, int w, int h, int st
 
 /* A converter from the decoded picture to RGBA that knows its colours: full range (most photos,
    which swscale assumes only for the deprecated yuvj formats) and its matrix (BT.709 or BT.601). */
-static struct SwsContext *rgba_converter(const AVFrame *frame, int out_w, int out_h) {
-    struct SwsContext *sws = sws_getContext(frame->width, frame->height, frame->format, out_w, out_h, AV_PIX_FMT_RGBA, SWS_AREA,
-                                            NULL, NULL, NULL);
+static struct SwsContext *rgba_converter(struct SwsContext *reused, const AVFrame *frame, int out_w, int out_h) {
+    struct SwsContext *sws = sws_getCachedContext(reused, frame->width, frame->height, frame->format, out_w, out_h,
+                                                  AV_PIX_FMT_RGBA, SWS_AREA, NULL, NULL, NULL);
     if (!sws) return NULL;
     int *in_table, *out_table, in_full, out_full, brightness, contrast, saturation;
     if (sws_getColorspaceDetails(sws, &in_table, &in_full, &out_table, &out_full, &brightness, &contrast, &saturation) >= 0) {
@@ -142,7 +142,8 @@ static struct SwsContext *rgba_converter(const AVFrame *frame, int out_w, int ou
 /* ---- HEIF and AVIF: rotation, and pictures stored as a grid of tiles */
 
 /* HEIF's own rotation and mirroring (irot, imir) as FFmpeg gives them, as the EXIF orientation code
-   apply_orientation takes; 1 when there is none. */
+   apply_orientation takes; 1 when there is none (or this FFmpeg can't say: before 6.1). */
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 30, 100)
 static int display_matrix_orientation(const AVPacketSideData *side_data, int count) {
     const AVPacketSideData *matrix = av_packet_side_data_get(side_data, count, AV_PKT_DATA_DISPLAYMATRIX);
     if (!matrix || matrix->size < 9 * 4) return 1;
@@ -151,17 +152,25 @@ static int display_matrix_orientation(const AVPacketSideData *side_data, int cou
     if (rotation != rotation) return 1;
     int quarter = ((int)lround(-rotation / 90.0) % 4 + 4) % 4; /* clockwise quarter turns */
     bool mirrored = (int64_t)values[0] * values[4] - (int64_t)values[1] * values[3] < 0;
-    static const int TURNED[4] = {1, 6, 3, 8}, MIRRORED[4] = {2, 7, 4, 5};
+    /* a mirror reads as a half turn plus a vertical flip: a left-right mirror (2) is quarter 2 */
+    static const int TURNED[4] = {1, 6, 3, 8}, MIRRORED[4] = {4, 5, 2, 7};
     return mirrored ? MIRRORED[quarter] : TURNED[quarter];
 }
 
+static int stream_orientation(const AVStream *stream) {
+    return display_matrix_orientation(stream->codecpar->coded_side_data, stream->codecpar->nb_coded_side_data);
+}
+#else
+static int stream_orientation(const AVStream *stream) { return (void)stream, 1; }
+#endif
+
 static void fit_size(int w, int h, int max_w, int max_h, int *out_w, int *out_h);
 
-#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(61, 7, 100)
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(60, 22, 100)
 #define HAVE_TILE_GRIDS 1
 
 static AVStream *group_stream(const AVStreamGroup *group, unsigned index) {
-#if LIBAVFORMAT_VERSION_MAJOR >= 63
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(63, 10, 100)
     if (index >= group->nb_entries || group->entries[index]->type != AV_STREAM_GROUP_ENTRY_STREAM) return NULL;
     return group->entries[index]->stream;
 #else
@@ -170,17 +179,66 @@ static AVStream *group_stream(const AVStreamGroup *group, unsigned index) {
 }
 
 static int group_orientation(const AVStreamGroup *group) {
-#if LIBAVFORMAT_VERSION_MAJOR >= 63
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(63, 10, 100)
     return display_matrix_orientation(group->coded_side_data, group->nb_coded_side_data);
-#else
+#elif LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(61, 9, 100)
     return display_matrix_orientation(group->params.tile_grid->coded_side_data, group->params.tile_grid->nb_coded_side_data);
+#else
+    return (void)group, 1;
 #endif
 }
 
+/* The grid that is the picture itself: a HEIF can also hold others (a gain map, a thumbnail). The
+   primary image is the one marked default; a single default picture means it isn't a grid. */
 static const AVStreamGroup *tile_grid(const AVFormatContext *format) {
-    for (unsigned i = 0; i < format->nb_stream_groups; i++)
-        if (format->stream_groups[i]->type == AV_STREAM_GROUP_PARAMS_TILE_GRID) return format->stream_groups[i];
-    return NULL;
+    const AVStreamGroup *first = NULL;
+    for (unsigned i = 0; i < format->nb_stream_groups; i++) {
+        const AVStreamGroup *group = format->stream_groups[i];
+        if (group->type != AV_STREAM_GROUP_PARAMS_TILE_GRID) continue;
+        if (group->disposition & AV_DISPOSITION_DEFAULT) return group;
+        if (!first) first = group;
+    }
+    for (unsigned i = 0; first && i < format->nb_streams; i++)
+        if (format->streams[i]->disposition & AV_DISPOSITION_DEFAULT) return NULL;
+    return first;
+}
+
+/* Scales one decoded tile into its place in the fitted picture (the grid is cropped by its offsets);
+   *sws is kept for the next tile, which is usually the same size. */
+static void draw_tile(const AVFrame *tile, const AVStreamGroupTileGrid *grid, unsigned position, double scale,
+                      unsigned char *canvas, int w, int h, struct SwsContext **sws) {
+    double left = (grid->offsets[position].horizontal - grid->horizontal_offset) * scale;
+    double top = (grid->offsets[position].vertical - grid->vertical_offset) * scale;
+    int x0 = (int)lround(left), y0 = (int)lround(top);
+    int x1 = (int)lround(left + tile->width * scale), y1 = (int)lround(top + tile->height * scale);
+    int from = MAX(0, x0), to = MIN(w, x1);
+    if (x1 <= x0 || y1 <= y0 || to <= from || y1 <= 0 || y0 >= h) return;
+    unsigned char *scaled = aligned_malloc((size_t)(x1 - x0) * (y1 - y0) * 4);
+    *sws = rgba_converter(*sws, tile, x1 - x0, y1 - y0);
+    if (*sws && scaled) {
+        uint8_t *dst[1] = {scaled};
+        int dst_stride[1] = {(x1 - x0) * 4};
+        sws_scale(*sws, (const uint8_t *const *)tile->data, tile->linesize, 0, tile->height, dst, dst_stride);
+        for (int row = MAX(0, y0); row < MIN(h, y1); row++)
+            memcpy(canvas + ((size_t)row * w + from) * 4, scaled + ((size_t)(row - y0) * (x1 - x0) + (from - x0)) * 4,
+                   (size_t)(to - from) * 4);
+    }
+    free(scaled);
+}
+
+/* Draws a decoded tile at every position its stream fills (one stream can fill several). */
+static unsigned draw_tile_everywhere(const AVFrame *tile, int stream_index, const AVStreamGroup *group, double scale,
+                                     unsigned char *canvas, int w, int h, bool *drawn, struct SwsContext **sws) {
+    const AVStreamGroupTileGrid *grid = group->params.tile_grid;
+    unsigned count = 0;
+    for (unsigned i = 0; i < grid->nb_tiles; i++) {
+        AVStream *stream = group_stream(group, grid->offsets[i].idx);
+        if (drawn[i] || !stream || stream->index != stream_index) continue;
+        draw_tile(tile, grid, i, scale, canvas, w, h, sws);
+        drawn[i] = true;
+        count++;
+    }
+    return count;
 }
 
 /* Each tile is decoded and scaled straight into its place in the fitted picture, so a 12 MP photo
@@ -189,7 +247,7 @@ static unsigned char *decode_tile_grid(AVFormatContext *format, const AVStreamGr
                                        int *h, int *full_w, int *full_h, char *error, size_t error_size) {
     const AVStreamGroupTileGrid *grid = group->params.tile_grid;
     AVStream *first = group_stream(group, 0);
-    if (!first || grid->width <= 0 || grid->height <= 0 || (long long)grid->width * grid->height > 4 * MAX_PIXELS) {
+    if (!first || grid->width <= 0 || grid->height <= 0 || (long long)grid->width * grid->height > MAX_PIXELS) {
         snprintf(error, error_size, "unreadable size");
         return NULL;
     }
@@ -199,54 +257,57 @@ static unsigned char *decode_tile_grid(AVFormatContext *format, const AVStreamGr
     const AVCodec *codec = avcodec_find_decoder(first->codecpar->codec_id);
     AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : NULL;
     unsigned char *canvas = aligned_malloc((size_t)*w * *h * 4);
+    bool *drawn = calloc(grid->nb_tiles, sizeof *drawn);
+    int *pending = calloc(grid->nb_tiles + 1, sizeof *pending); /* streams sent, their pictures not yet out */
     AVPacket *packet = av_packet_alloc();
     AVFrame *frame = av_frame_alloc();
-    unsigned tiles_drawn = 0;
+    struct SwsContext *sws = NULL;
+    unsigned positions_drawn = 0, pending_count = 0;
+    if (!canvas || !drawn || !pending || !packet || !frame) {
+        snprintf(error, error_size, "out of memory");
+        goto done;
+    }
+    if (decoder) {
+        decoder->thread_count = 1; /* one picture at a time: threads would only add buffers */
+        decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    }
     if (!decoder || avcodec_parameters_to_context(decoder, first->codecpar) < 0 || avcodec_open2(decoder, codec, NULL) < 0) {
         snprintf(error, error_size, "can't decode it");
         goto done;
     }
     memset(canvas, 0, (size_t)*w * *h * 4);
-    while (tiles_drawn < grid->nb_tiles && av_read_frame(format, packet) >= 0) {
-        int tile = -1;
-        for (unsigned i = 0; i < grid->nb_tiles && tile < 0; i++) {
-            AVStream *stream = group_stream(group, grid->offsets[i].idx);
-            if (stream && stream->index == packet->stream_index) tile = (int)i;
-        }
-        bool decoded = tile >= 0 && avcodec_send_packet(decoder, packet) >= 0 && avcodec_receive_frame(decoder, frame) == 0;
-        av_packet_unref(packet);
-        if (!decoded) continue;
-        /* the tile's place in the picture (the grid is cropped by its offsets), scaled */
-        double left = (grid->offsets[tile].horizontal - grid->horizontal_offset) * scale;
-        double top = (grid->offsets[tile].vertical - grid->vertical_offset) * scale;
-        int x0 = (int)lround(left), y0 = (int)lround(top);
-        int x1 = (int)lround(left + frame->width * scale), y1 = (int)lround(top + frame->height * scale);
-        if (x1 > x0 && y1 > y0) {
-            unsigned char *scaled = aligned_malloc((size_t)(x1 - x0) * (y1 - y0) * 4);
-            struct SwsContext *sws = rgba_converter(frame, x1 - x0, y1 - y0);
-            if (sws && scaled) {
-                uint8_t *dst[1] = {scaled};
-                int dst_stride[1] = {(x1 - x0) * 4};
-                sws_scale(sws, (const uint8_t *const *)frame->data, frame->linesize, 0, frame->height, dst, dst_stride);
-                for (int row = MAX(0, y0); row < MIN(*h, y1); row++) {
-                    int from = MAX(0, x0), to = MIN(*w, x1);
-                    if (to > from)
-                        memcpy(canvas + ((size_t)row * *w + from) * 4, scaled + ((size_t)(row - y0) * (x1 - x0) + (from - x0)) * 4,
-                               (size_t)(to - from) * 4);
-                }
+    bool end = false;
+    while (positions_drawn < grid->nb_tiles && !end) {
+        end = av_read_frame(format, packet) < 0;
+        if (end) {
+            avcodec_send_packet(decoder, NULL); /* the pictures still held */
+        } else {
+            bool in_grid = false;
+            for (unsigned i = 0; i < grid->nb_tiles && !in_grid; i++) {
+                AVStream *stream = group_stream(group, grid->offsets[i].idx);
+                in_grid = stream && stream->index == packet->stream_index;
             }
-            sws_freeContext(sws);
-            free(scaled);
+            bool sent = in_grid && pending_count <= grid->nb_tiles && avcodec_send_packet(decoder, packet) >= 0;
+            if (sent) pending[pending_count++] = packet->stream_index;
+            av_packet_unref(packet);
+            if (!sent) continue;
         }
-        av_frame_unref(frame);
-        tiles_drawn++;
+        while (pending_count > 0 && avcodec_receive_frame(decoder, frame) == 0) {
+            int stream_index = pending[0];
+            memmove(pending, pending + 1, --pending_count * sizeof *pending);
+            positions_drawn += draw_tile_everywhere(frame, stream_index, group, scale, canvas, *w, *h, drawn, &sws);
+            av_frame_unref(frame);
+        }
     }
-    if (!tiles_drawn) snprintf(error, error_size, "no picture in it");
+    if (!positions_drawn) snprintf(error, error_size, "no picture in it");
 done:
+    sws_freeContext(sws);
     av_frame_free(&frame);
     av_packet_free(&packet);
     avcodec_free_context(&decoder);
-    if (!tiles_drawn) {
+    free(drawn);
+    free(pending);
+    if (!positions_drawn) {
         free(canvas);
         return NULL;
     }
@@ -287,7 +348,7 @@ static unsigned char *decode_ffmpeg(const char *path, int max_w, int max_h, int 
     /* the picture itself, not a thumbnail or depth map beside it (HEIF, AVIF) */
     int best = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     AVStream *stream = format->streams[best >= 0 ? best : 0];
-    int own_orientation = display_matrix_orientation(stream->codecpar->coded_side_data, stream->codecpar->nb_coded_side_data);
+    int own_orientation = stream_orientation(stream);
     if (own_orientation != 1) *orientation = own_orientation;
     if (swaps_sides(*orientation)) {
         int swap = max_w;
@@ -299,7 +360,9 @@ static unsigned char *decode_ffmpeg(const char *path, int max_w, int max_h, int 
         goto done;
     }
     int width = stream->codecpar->width, height = stream->codecpar->height;
-    if (width <= 0 || height <= 0 || (long long)width * height > 4 * MAX_PIXELS) {
+    /* JPEG may be larger: it decodes at a fraction of its size (below); the others at full size */
+    long long pixel_limit = codec->id == AV_CODEC_ID_MJPEG ? 4 * MAX_PIXELS : MAX_PIXELS;
+    if (width <= 0 || height <= 0 || (long long)width * height > pixel_limit) {
         snprintf(error, error_size, "unreadable size");
         goto done;
     }
@@ -311,7 +374,9 @@ static unsigned char *decode_ffmpeg(const char *path, int max_w, int max_h, int 
         while (decoder->lowres < MIN(3, codec->max_lowres) && (width >> (decoder->lowres + 1)) >= target_w &&
                (height >> (decoder->lowres + 1)) >= target_h)
             decoder->lowres++;
+    /* one picture: frame threads would only add buffers, slices can still share the work */
     decoder->thread_count = 2;
+    decoder->thread_type = FF_THREAD_SLICE;
     if (avcodec_open2(decoder, codec, NULL) < 0) {
         snprintf(error, error_size, "can't decode it");
         goto done;
@@ -328,12 +393,17 @@ static unsigned char *decode_ffmpeg(const char *path, int max_w, int max_h, int 
         goto done;
     }
     fit_size(frame->width, frame->height, max_w, max_h, w, h);
-    struct SwsContext *sws = rgba_converter(frame, *w, *h);
+    struct SwsContext *sws = rgba_converter(NULL, frame, *w, *h);
     if (!sws) {
         snprintf(error, error_size, "can't convert it");
         goto done;
     }
     result = aligned_malloc((size_t)*w * *h * 4);
+    if (!result) {
+        sws_freeContext(sws);
+        snprintf(error, error_size, "out of memory");
+        goto done;
+    }
     uint8_t *dst[1] = {result};
     int dst_stride[1] = {*w * 4};
     sws_scale(sws, (const uint8_t *const *)frame->data, frame->linesize, 0, frame->height, dst, dst_stride);

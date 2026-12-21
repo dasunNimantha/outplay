@@ -22,8 +22,8 @@ static struct {
     char *app_id;
     void (*wake)(void);
     bool quit;
-    /* launched with a target: Back from the player quits instead of showing the browser */
-    bool launched_to_play;
+    /* launched with a target: Back from the player or the viewer quits instead of showing the browser */
+    bool launched_to_play, launched_to_view;
 } g;
 
 static char *title_from_location(const char *location) {
@@ -49,13 +49,17 @@ void app_init(const char *data_dir, const char *target, const char *app_id, void
     capabilities_probe(browser_capabilities_known);
     free(resume_path);
     if (target) {
-        /* a photo or a PDF opens in the viewer, as from the browser; anything else plays */
         char *title = title_from_location(target);
         PlayItem item = {(char *)target, title, NULL};
         MediaType type = media_type_of(target);
-        if (type == MEDIA_PHOTO) viewer_open_photos(&item, 1, 0, wake);
-        else if (type == MEDIA_DOCUMENT) viewer_open_document(target, title, wake);
-        else play(&item, 1, 0), g.launched_to_play = true;
+        if (type == MEDIA_PHOTO || type == MEDIA_DOCUMENT) {
+            if (type == MEDIA_PHOTO) viewer_open_photos(&item, 1, 0, wake);
+            else viewer_open_document(target, title, wake);
+            g.launched_to_view = true;
+        } else {
+            play(&item, 1, 0);
+            g.launched_to_play = true;
+        }
         free(title);
     }
 }
@@ -66,6 +70,11 @@ static void handle_browser_action(BrowserAction action, BrowserChoice *choice) {
     else if (action == BROWSER_DOCUMENT) viewer_open_document(choice->items[0].location, choice->items[0].title, g.wake);
     else if (action == BROWSER_QUIT) g.quit = true;
     browser_choice_free(choice);
+}
+
+static void close_viewer(void) {
+    if (g.launched_to_view) g.quit = true;
+    browser_mark_dirty();
 }
 
 static void close_player(void) {
@@ -82,7 +91,7 @@ void app_key(const KeyPress *kp) {
         return;
     }
     if (viewer_is_open()) {
-        if (!viewer_key(kp)) browser_mark_dirty();
+        if (!viewer_key(kp)) close_viewer();
         return;
     }
     BrowserChoice choice = {0};
@@ -96,7 +105,7 @@ void app_pointer(float x, float y, bool click) {
     }
     if (viewer_is_open()) {
         viewer_pointer(x, y, click);
-        if (!viewer_is_open()) browser_mark_dirty();
+        if (!viewer_is_open()) close_viewer();
         return;
     }
     BrowserChoice choice = {0};

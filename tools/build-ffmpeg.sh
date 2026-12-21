@@ -26,7 +26,7 @@ mkdir -p third_party/src "$WORK"
 echo "$SHA256  $TARBALL" | sha256sum -c --quiet
 echo "$DAV1D_SHA256  $DAV1D_TARBALL" | sha256sum -c --quiet
 
-rm -rf "$WORK/src" "$WORK/install" "$WORK/dav1d"
+rm -rf "$WORK/src" "$WORK/install" "$WORK/dav1d" "$WORK/dav1d-install"
 mkdir -p "$WORK/src" "$WORK/dav1d"
 
 # dav1d, static (it ends up inside libavcodec), with its NEON code

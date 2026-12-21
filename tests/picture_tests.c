@@ -59,13 +59,27 @@ int main(int argc, char **argv) {
     /* turned 90 degrees clockwise: blue, red / white, green; yellow in the bottom-left corner */
     static const Sample TURNED[] = {{25, 25, 30, 30, 220}, {75, 25, 220, 30, 30}, {25, 75, 240, 240, 240},
                                     {75, 75, 30, 200, 30}, {1, 99, 250, 200, 0}};
-    bool tile_grids = LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(61, 7, 100);
+    /* mirrored (HEIF imir, with irot for 5 and 7), as EXIF orientations 2, 4, 5 and 7 show them */
+    static const Sample MIRRORED_2[] = {{25, 25, 30, 200, 30}, {75, 25, 220, 30, 30}, {25, 75, 240, 240, 240},
+                                        {75, 75, 30, 30, 220}, {1, 99, 250, 200, 0}};
+    static const Sample MIRRORED_4[] = {{25, 25, 30, 30, 220}, {75, 25, 240, 240, 240}, {25, 75, 220, 30, 30},
+                                        {75, 75, 30, 200, 30}, {99, 1, 250, 200, 0}};
+    static const Sample TRANSPOSED_5[] = {{25, 25, 220, 30, 30}, {75, 25, 30, 30, 220}, {25, 75, 30, 200, 30},
+                                          {75, 75, 240, 240, 240}, {99, 99, 250, 200, 0}};
+    static const Sample TRANSVERSE_7[] = {{25, 25, 240, 240, 240}, {75, 25, 30, 200, 30}, {25, 75, 30, 30, 220},
+                                          {75, 75, 220, 30, 30}, {1, 1, 250, 200, 0}};
+    bool tile_grids = LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(61, 9, 100);
     bool heif = LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(61, 1, 100);
-    bool av1 = avcodec_find_decoder(AV_CODEC_ID_AV1) != NULL;
+    /* FFmpeg's own av1 decoder needs hardware: only dav1d decodes AVIF here */
+    bool av1 = avcodec_find_decoder_by_name("libdav1d") != NULL;
     check_picture(folder, "grid.heic", 1920, 1440, UPRIGHT, 5, tile_grids);
     check_picture(folder, "rotated.heic", 1440, 1920, TURNED, 5, tile_grids);
     check_picture(folder, "single.heic", 640, 480, UPRIGHT, 5, heif);
     check_picture(folder, "photo.avif", 640, 480, UPRIGHT, 5, av1);
+    check_picture(folder, "orientation-2.heic", 640, 480, MIRRORED_2, 5, heif);
+    check_picture(folder, "orientation-4.heic", 640, 480, MIRRORED_4, 5, heif);
+    check_picture(folder, "orientation-5.heic", 480, 640, TRANSPOSED_5, 5, heif);
+    check_picture(folder, "orientation-7.heic", 480, 640, TRANSVERSE_7, 5, heif);
     printf("%s (%d skipped)\n", failures ? "picture tests FAILED" : "picture tests passed", skipped);
     return failures ? 1 : 0;
 }
