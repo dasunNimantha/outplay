@@ -58,8 +58,9 @@ file / URL ─► FFmpeg demux (bundled FFmpeg 9.1) ─────────�
   `Seek`.
 - Position: `getCurrentPlaytime()` always returns 0 on webOS 10, so the clock comes from the
   timestamps on `FRAMEREADY` events (about every 200 ms), with elapsed time filling the gaps.
-- Hardware DTS is listed in the TV's codec table, but the pipeline never plays it in BUFFERSTREAM
-  mode, so DTS is decoded in software.
+- Hardware DTS is listed in the TV's codec table, but the TV doesn't decode it: in BUFFERSTREAM
+  mode the pipeline never starts, and the TV's own player (the media server route) plays the
+  picture silently, with no audio decoder allocated. So DTS is decoded in software.
 - **Older formats** (DivX/XviD, MPEG-1/2, Motion JPEG) get no picture through BUFFERSTREAM. Local
   files in these formats are handed to the TV's own media server, which demuxes and decodes them in
   hardware.

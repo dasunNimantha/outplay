@@ -26,7 +26,9 @@ const char *hw_audio_codec_name(enum AVCodecID codec) {
     case AV_CODEC_ID_OPUS: return "OPUS";
     case AV_CODEC_ID_MP3: return "MP3";
     /* DTS is listed in the TV's codec table, but fed as BUFFERSTREAM the pipeline takes ~23 s of it,
-       never starts its clock and never plays (webOS 10.3.2): it is decoded here instead. */
+       never starts its clock and never plays (webOS 10.3.2). Through the media server (the TV opening
+       the file) the picture plays with no sound: it allocates no audio decoder (no ADEC resource),
+       where AC3 in the same file gets one. So it is decoded here instead. */
     default: return NULL;
     }
 }
