@@ -57,7 +57,7 @@ bool lyrics_parse(const char *text, Lyrics *out) {
         }
     }
     free(copy);
-    qsort(out->lines, (size_t)out->count, sizeof *out->lines, by_time);
+    if (out->count) qsort(out->lines, (size_t)out->count, sizeof *out->lines, by_time);
     return out->count > 0;
 }
 

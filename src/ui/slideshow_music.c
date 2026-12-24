@@ -32,6 +32,7 @@ static SongSearch *g_found;     /* waiting for the UI thread; under g_lock */
 
 static struct {
     bool started, paused;
+    bool gave_up; /* the folder couldn't be listed, or none of its songs play */
     void (*wake)(void);
     EntryList songs;
     int index;
@@ -94,6 +95,7 @@ static void play_song(int index) {
 void slideshow_music_play(void (*wake)(void)) {
     const Settings *prefs = settings();
     if (!prefs->slideshow_music_on || !prefs->slideshow_music[0]) return;
+    if (m.gave_up) slideshow_music_stop(); /* tried again from the start: its share or drive may be back */
     if (m.started) {
         if (m.paused && m.player) player_toggle_pause(m.player);
         m.paused = false;
@@ -109,7 +111,7 @@ void slideshow_music_play(void (*wake)(void)) {
     pthread_mutex_unlock(&g_lock);
     pthread_t thread;
     if (pthread_create(&thread, NULL, search_thread, search) == 0) pthread_detach(thread);
-    else search_free(search);
+    else search_free(search), m.gave_up = true;
 }
 
 void slideshow_music_pause(void) {
@@ -141,6 +143,7 @@ void slideshow_music_tick(void) {
         found->songs = (EntryList){0};
         search_free(found);
         if (m.songs.count) play_song(0);
+        else m.gave_up = true;
     }
     int64_t now = mono_ms();
     if (!m.player || now - m.last_check_ms < STATUS_CHECK_MS) return;
@@ -153,6 +156,7 @@ void slideshow_music_tick(void) {
         LOGI(TAG, "music: none of the songs play (%s)", status.error);
         player_close(m.player);
         m.player = NULL;
+        m.gave_up = true;
         return;
     }
     play_song((m.index + 1) % m.songs.count);

@@ -408,8 +408,10 @@ typedef struct {
 static void commit_form_source(void);
 
 /* What a folder's top row offers besides going back and the view. */
-typedef enum { HEADER_EDIT, HEADER_HIDE, HEADER_MUSIC, HEADER_ACTION_COUNT } HeaderAction;
+typedef enum { HEADER_EDIT, HEADER_HIDE, HEADER_MUSIC, HEADER_ACTION_COUNT, HEADER_VIEW, HEADER_CRUMB } HeaderAction;
+static HeaderAction focused_header_action(void);
 static void focus_header_action(HeaderAction action);
+static void reconnect_saved_share(int slot);
 
 #define PENDING_PLAY_MAX_MS 20000
 
@@ -454,6 +456,7 @@ static void on_share_mounted(void *context, bool ok, const char *path, const cha
         if (ok) commit_form_source();
         else source_form_set_status(false, error);
     }
+    if (!ok && request->form_serial && !source_form_is_open()) reconnect_saved_share(request->slot);
     free(request);
     g.last_drive_scan_ms = 0; /* the cards' status changed */
     g.dirty = true;
@@ -527,6 +530,19 @@ static void mount_share(const NetSource *source, unsigned form_serial) {
     }
 }
 
+/* A check from the form that failed leaves the share marked as unreachable (and unmounted, when rooted),
+   though the details saved for it may work: given up on, they are used again. */
+static void reconnect_saved_share(int slot) {
+    if (slot < 0 || g.shares[slot].mounted || g.shares[slot].mounting) return;
+    for (int i = 0; i < g.net_sources.count; i++) {
+        const NetSource *source = &g.net_sources.items[i];
+        if (source->protocol != SOURCE_DLNA && share_slot(source) == slot) {
+            mount_share(source, 0);
+            return;
+        }
+    }
+}
+
 /* ---- drives seen before: kept in drives.json by name, so an unplugged one still shows */
 
 /* A plugged drive's "last seen" is refreshed this often, not on every rescan: the file is then
@@ -544,6 +560,9 @@ static void remember_drives(const EntryList *present, EntryList *sources) {
     for (int i = 0; i < present->count; i++) {
         const Entry *drive = &present->items[i];
         if (strcmp(drive->location, LOCAL_TEST_FOLDER) == 0) continue;
+        bool same_name_before = false; /* two "New Volume"s: they'd overwrite each other's record every time */
+        for (int j = 0; j < i; j++) same_name_before |= strcmp(present->items[j].name, drive->name) == 0;
+        if (same_name_before) continue;
         const cJSON *old = cJSON_GetObjectItemCaseSensitive(known, drive->name);
         const cJSON *old_seen = cJSON_GetObjectItemCaseSensitive(old, "seen_ms");
         const cJSON *old_size = cJSON_GetObjectItemCaseSensitive(old, "size");
@@ -645,6 +664,37 @@ static void drive_keys(const char *location, char *partition, size_t partition_s
     snprintf(disk, disk_size, "%.*s", (int)strcspn(rest, "/"), rest);
 }
 
+static int visible_cards(int *out);
+
+/* The card of a source that was at `old`, after the list was rebuilt; -1 when it's gone. A drive's place
+   changes when it is plugged in again, so its name counts too. */
+static int find_card_of(const Entry *old) {
+    int cards[MAX_ITEMS], by_name = -1;
+    int count = visible_cards(cards);
+    for (int i = 0; i < count; i++) {
+        if (cards[i] < 0) continue;
+        const Entry *entry = &g.sources.items[cards[i]];
+        if (entry->kind != old->kind) continue;
+        if (strcmp(entry->location, old->location) == 0) return i;
+        if (by_name < 0 && strcmp(entry->name, old->name) == 0) by_name = i;
+    }
+    return by_name;
+}
+
+/* Puts the new source cards in place, with the focus staying on the card it was on: servers and drives
+   appear and go at any time. */
+static void replace_sources(EntryList *fresh) {
+    int cards[MAX_ITEMS];
+    int count = visible_cards(cards), focused = g.card_focus < count ? cards[g.card_focus] : THEME_CARD(0);
+    EntryList old = g.sources;
+    g.sources = *fresh;
+    int card = -1;
+    if (focused >= 0) card = find_card_of(&old.items[focused]);
+    else if (focused == ADD_CARD) card = visible_cards(cards) - 1; /* the last one */
+    if (card >= 0) g.card_focus = card;
+    entry_list_free(&old);
+}
+
 /* Rebuilds the source cards; true when they changed. */
 static bool rebuild_sources(void) {
     EntryList fresh = {0}, present = {0};
@@ -711,8 +761,7 @@ static bool rebuild_sources(void) {
                   fresh.items[i].unavailable != g.sources.items[i].unavailable ||
                   fresh.items[i].waiting != g.sources.items[i].waiting ||
                   fresh.items[i].free_bytes != g.sources.items[i].free_bytes;
-    entry_list_free(&g.sources);
-    g.sources = fresh;
+    replace_sources(&fresh);
     g.last_drive_scan_ms = mono_ms();
     return changed;
 }
@@ -830,12 +879,15 @@ static void take_finished_listing(void) {
     if (!job) return;
     if (job->serial == g.listing_serial && job->depth == g.depth) {
         Place *place = current();
+        HeaderAction header_action = focused_header_action();
         place->loading = false;
         entry_list_free(&place->entries);
         place->entries = job->result;
         job->result = (EntryList){0};
         fill_resume_points(&place->entries);
         apply_hidden_folders(place);
+        /* what the folder holds decides which buttons there are: the focus stays on the same one */
+        if (place->focus == FOCUS_HEADER && header_action != HEADER_CRUMB) focus_header_action(header_action);
         for (int i = 0; i < MAX_ITEMS; i++) motion_snap(&place->zoom[i], 1);
         if (!job->ok) snprintf(place->error, sizeof place->error, "Couldn't open this folder (%s)", job->error);
         g.dirty = true;
@@ -970,7 +1022,6 @@ static void go_back(void) {
 }
 
 #define QUEUE_MAX 100
-#define ALBUM_MAX 1000
 
 /* The chosen entry and, when it comes from a folder, the playable entries after it. */
 static BrowserAction open_entry(const EntryList *list, int index, BrowserChoice *choice) {
@@ -1016,7 +1067,7 @@ static BrowserAction open_entry(const EntryList *list, int index, BrowserChoice 
     bool folder = list != &g.recent;
     /* a song brings its whole folder (an album: back, forward and shuffle); a video the files after it */
     bool album = folder && entry->kind == ENTRY_AUDIO;
-    int limit = album ? ALBUM_MAX : QUEUE_MAX;
+    int limit = album ? list->count : QUEUE_MAX;
     choice->items = calloc((size_t)limit, sizeof *choice->items);
     for (int i = album ? 0 : index; i < list->count && choice->count < limit && (i == index || folder); i++) {
         if (album ? list->items[i].kind != ENTRY_AUDIO : !playable(&list->items[i])) continue;
@@ -1212,7 +1263,6 @@ static void check_form_source(void) {
     unsigned serial = ++g.form_serial;
     source_form_set_status(true, NULL);
     if (g.form_candidate.protocol != SOURCE_DLNA) {
-        vfs_register(&g.form_candidate);
         mount_share(&g.form_candidate, serial);
         return;
     }
@@ -1252,6 +1302,8 @@ static void form_action(FormAction action) {
         g.form_serial++; /* a check still running is ignored */
         net_source_free(&g.form_candidate);
         source_form_close();
+        if (g.form_index >= 0 && g.form_index < g.net_sources.count && g.net_sources.items[g.form_index].protocol != SOURCE_DLNA)
+            reconnect_saved_share(share_slot(&g.net_sources.items[g.form_index]));
         break;
     case FORM_NOTHING: break;
     }
@@ -1373,11 +1425,20 @@ static int header_view_item(void) {
     return last_crumb_item() + 1 + header_actions(current(), actions);
 }
 
+static HeaderAction focused_header_action(void) {
+    HeaderAction actions[HEADER_ACTION_COUNT];
+    int count = header_actions(current(), actions), index = g.header_item - last_crumb_item() - 1;
+    return index < 0 ? HEADER_CRUMB : index < count ? actions[index] : HEADER_VIEW;
+}
+
+/* The view button when the folder doesn't have that one. */
 static void focus_header_action(HeaderAction action) {
     HeaderAction actions[HEADER_ACTION_COUNT];
     int count = header_actions(current(), actions);
+    current()->focus = FOCUS_HEADER;
+    g.header_item = header_view_item();
     for (int i = 0; i < count; i++)
-        if (actions[i] == action) current()->focus = FOCUS_HEADER, g.header_item = last_crumb_item() + 1 + i;
+        if (actions[i] == action) g.header_item = last_crumb_item() + 1 + i;
 }
 
 static const char *header_action_label(const Place *place, HeaderAction action) {

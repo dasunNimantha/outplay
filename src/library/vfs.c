@@ -17,6 +17,8 @@
 #define TIMEOUT_SECONDS 10
 #define MAX_SOURCES 32
 #define IDLE_CONNECTIONS 6
+/* Servers drop sessions that stay idle (Windows after 15 minutes by default). */
+#define IDLE_MAX_MS (5 * 60 * 1000)
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -78,32 +80,61 @@ typedef struct {
     SourceProtocol protocol;
     struct smb2_context *smb;
     struct nfs_context *nfs;
+    bool pooled;           /* it was idle before this use, so the server may have dropped it */
+    int64_t idle_since_ms;
 } Connection;
 
 static Connection g_idle[IDLE_CONNECTIONS];
 static int g_idle_count;
 
-static void disconnect(Connection *connection) {
+/* Not healthy: closed without telling the server, which would wait for an answer that may never come. */
+static void disconnect(Connection *connection, bool healthy) {
     if (connection->smb) {
-        smb2_disconnect_share(connection->smb);
+        if (healthy) smb2_disconnect_share(connection->smb);
         smb2_destroy_context(connection->smb);
     }
     if (connection->nfs) nfs_destroy_context(connection->nfs);
     *connection = (Connection){0};
 }
 
-static bool connect_to(const NetSource *source, Connection *out, char *error, size_t error_size) {
+/* An idle connection to the source, if there is a recent one. */
+static bool take_idle(const char *id, Connection *out) {
+    Connection stale[IDLE_CONNECTIONS];
+    int stale_count = 0;
+    bool found = false;
+    pthread_mutex_lock(&g_lock);
+    for (int i = g_idle_count - 1; i >= 0 && !found; i--) {
+        if (strcmp(g_idle[i].id, id) != 0) continue;
+        found = mono_ms() - g_idle[i].idle_since_ms < IDLE_MAX_MS;
+        if (found) *out = g_idle[i], out->pooled = true;
+        else stale[stale_count++] = g_idle[i];
+        g_idle[i] = g_idle[--g_idle_count];
+    }
+    pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < stale_count; i++) disconnect(&stale[i], false);
+    return found;
+}
+
+/* One idle connection found dead: the others to that server were most likely dropped with it. */
+static void drop_idle(const NetSource *source) {
+    char id[48];
+    net_source_id(source, id, sizeof id);
+    Connection dropped[IDLE_CONNECTIONS];
+    int count = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = g_idle_count - 1; i >= 0; i--) {
+        if (strcmp(g_idle[i].id, id) != 0) continue;
+        dropped[count++] = g_idle[i];
+        g_idle[i] = g_idle[--g_idle_count];
+    }
+    pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < count; i++) disconnect(&dropped[i], false);
+}
+
+static bool connect_to(const NetSource *source, bool reuse_idle, Connection *out, char *error, size_t error_size) {
     *out = (Connection){.protocol = source->protocol};
     net_source_id(source, out->id, sizeof out->id);
-    pthread_mutex_lock(&g_lock); /* an idle one first: logging in costs a few round trips */
-    for (int i = 0; i < g_idle_count; i++)
-        if (strcmp(g_idle[i].id, out->id) == 0) {
-            *out = g_idle[i];
-            g_idle[i] = g_idle[--g_idle_count];
-            pthread_mutex_unlock(&g_lock);
-            return true;
-        }
-    pthread_mutex_unlock(&g_lock);
+    if (reuse_idle && take_idle(out->id, out)) return true; /* logging in costs a few round trips */
     if (source->protocol == SOURCE_SMB) {
         out->smb = smb2_init_context();
         if (!out->smb) return snprintf(error, error_size, "out of memory"), false;
@@ -114,7 +145,7 @@ static bool connect_to(const NetSource *source, Connection *out, char *error, si
         smb2_set_password(out->smb, source->password ? source->password : "");
         if (smb2_connect_share(out->smb, source->host, source->path ? source->path : "", user) < 0) {
             snprintf(error, error_size, "%s", smb2_get_error(out->smb));
-            disconnect(out);
+            disconnect(out, false);
             return false;
         }
         return true;
@@ -124,7 +155,7 @@ static bool connect_to(const NetSource *source, Connection *out, char *error, si
     nfs_set_timeout(out->nfs, TIMEOUT_SECONDS * 1000);
     if (nfs_mount(out->nfs, source->host, source->path ? source->path : "/") < 0) {
         snprintf(error, error_size, "%s", nfs_get_error(out->nfs));
-        disconnect(out);
+        disconnect(out, false);
         return false;
     }
     return true;
@@ -135,9 +166,9 @@ static void release(Connection *connection, bool healthy) {
     if (!connection->smb && !connection->nfs) return;
     pthread_mutex_lock(&g_lock);
     bool kept = healthy && g_idle_count < IDLE_CONNECTIONS;
-    if (kept) g_idle[g_idle_count++] = *connection;
+    if (kept) connection->idle_since_ms = mono_ms(), g_idle[g_idle_count++] = *connection;
     pthread_mutex_unlock(&g_lock);
-    if (!kept) disconnect(connection);
+    if (!kept) disconnect(connection, healthy);
     *connection = (Connection){0};
 }
 
@@ -172,17 +203,30 @@ static bool list_with(Connection *connection, const char *path, VfsEntry **entri
     return true;
 }
 
+/* was_pooled: it ran on an idle connection, so a failure may only mean that one was dead. */
+static bool list_source(const NetSource *source, const char *path, bool reuse_idle, bool *was_pooled, VfsEntry **entries,
+                        int *count, char *error, size_t error_size) {
+    Connection connection;
+    bool ok = connect_to(source, reuse_idle, &connection, error, error_size);
+    *was_pooled = ok && connection.pooled;
+    if (!ok) return false;
+    ok = list_with(&connection, path, entries, count, error, error_size);
+    release(&connection, ok);
+    return ok;
+}
+
 bool vfs_list(const char *url, VfsEntry **entries, int *count, char *error, size_t error_size) {
     NetSource source;
     char path[1024];
     *entries = NULL, *count = 0;
     if (!parse(url, &source, path, sizeof path)) return snprintf(error, error_size, "unknown network source"), false;
-    Connection connection;
-    bool ok = connect_to(&source, &connection, error, error_size);
+    bool pooled;
+    bool ok = list_source(&source, path, true, &pooled, entries, count, error, error_size);
+    if (!ok && pooled) {
+        drop_idle(&source);
+        ok = list_source(&source, path, false, &pooled, entries, count, error, error_size);
+    }
     net_source_free(&source);
-    if (!ok) return false;
-    ok = list_with(&connection, path, entries, count, error, error_size);
-    release(&connection, ok);
     return ok;
 }
 
@@ -192,13 +236,13 @@ void vfs_entries_free(VfsEntry *entries, int count) {
 }
 
 bool vfs_check(const NetSource *source, char *error, size_t error_size) {
-    vfs_register(source);
-    char *root = vfs_root(source);
-    VfsEntry *entries;
-    int count;
-    bool ok = vfs_list(root, &entries, &count, error, error_size);
+    VfsEntry *entries = NULL;
+    int count = 0;
+    bool pooled;
+    /* a new connection: an idle one would answer whatever password is being checked */
+    bool ok = list_source(source, "", false, &pooled, &entries, &count, error, error_size);
     vfs_entries_free(entries, count);
-    free(root);
+    if (ok) vfs_register(source); /* only now: a wrong password mustn't replace the one that works */
     return ok;
 }
 
@@ -212,16 +256,11 @@ struct VfsFile {
     uint32_t max_read; /* SMB: the server's largest read */
 };
 
-VfsFile *vfs_open(const char *url, char *error, size_t error_size) {
-    NetSource source;
-    char path[1024];
-    if (!parse(url, &source, path, sizeof path)) {
-        snprintf(error, error_size, "unknown network source");
-        return NULL;
-    }
+static VfsFile *open_on_source(const NetSource *source, const char *path, bool reuse_idle, bool *was_pooled, char *error,
+                               size_t error_size) {
     VfsFile *file = calloc(1, sizeof *file);
-    bool ok = connect_to(&source, &file->connection, error, error_size);
-    net_source_free(&source);
+    bool ok = connect_to(source, reuse_idle, &file->connection, error, error_size);
+    *was_pooled = ok && file->connection.pooled;
     if (ok && file->connection.smb) {
         file->smb_file = smb2_open(file->connection.smb, path, O_RDONLY);
         struct smb2_stat_64 st;
@@ -241,6 +280,23 @@ VfsFile *vfs_open(const char *url, char *error, size_t error_size) {
         vfs_close(file);
         return NULL;
     }
+    return file;
+}
+
+VfsFile *vfs_open(const char *url, char *error, size_t error_size) {
+    NetSource source;
+    char path[1024];
+    if (!parse(url, &source, path, sizeof path)) {
+        snprintf(error, error_size, "unknown network source");
+        return NULL;
+    }
+    bool pooled;
+    VfsFile *file = open_on_source(&source, path, true, &pooled, error, error_size);
+    if (!file && pooled) {
+        drop_idle(&source);
+        file = open_on_source(&source, path, false, &pooled, error, error_size);
+    }
+    net_source_free(&source);
     return file;
 }
 

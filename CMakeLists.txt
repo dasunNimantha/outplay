@@ -82,6 +82,13 @@ else()
     target_include_directories(player_harness PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(player_harness PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
       ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
+    # The same player over a stand-in that keeps time, driven by a script (tests/player_requests.py)
+    add_executable(player_script tests/player_script.c tests/paced_pipeline.c
+      src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
+      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c third_party/cJSON.c)
+    target_include_directories(player_script PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
+    target_link_libraries(player_script PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
+      ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
     # The video decoder helper, built for the laptop: the harness finds it next to itself, as Outplay
     # does on the TV (where tools/build-vdec.sh builds it for aarch64).
     add_executable(outplay-vdec src/vdec/outplay_vdec.c src/player/video_frames.c)
@@ -117,6 +124,10 @@ else()
   target_include_directories(library_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
   target_link_libraries(library_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m)
   add_test(NAME library_tests COMMAND library_tests)
+  add_executable(vfs_tests tests/vfs_tests.c src/library/vfs.c src/library/sources.c src/core/util.c src/core/url.c third_party/cJSON.c)
+  target_include_directories(vfs_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
+  target_link_libraries(vfs_tests PRIVATE pthread m)
+  add_test(NAME vfs_tests COMMAND vfs_tests)
   if(TARGET slideshow_music_tests)
     add_test(NAME slideshow_music_tests COMMAND slideshow_music_tests)
   endif()
@@ -128,7 +139,9 @@ else()
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
       add_test(NAME player_regression COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/regression.py $<TARGET_FILE:player_harness>)
-      set_tests_properties(player_regression PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+      add_test(NAME player_requests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/player_requests.py
+        $<TARGET_FILE:player_script> $<TARGET_FILE:player_harness>)
+      set_tests_properties(player_regression player_requests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     endif()
   endif()
 endif()

@@ -52,6 +52,7 @@ static void *control_thread(void *arg) {
     return NULL;
 }
 
+static bool g_left_for_another_app;
 static char *g_screenshot_path; /* "shot <path>": saved after the next frame */
 
 static void control_command(const char *command) {
@@ -210,6 +211,7 @@ static void handle(const SDL_Event *ev, SDL_Window *win) {
     } else if (ev->type == SDL_APP_WILLENTERBACKGROUND || ev->type == SDL_APP_DIDENTERBACKGROUND) {
         /* In the background Outplay would only hold the TV's decoder and memory: quit (the resume
            point is saved on the way out). */
+        g_left_for_another_app = true;
         app_quit();
     }
 }
@@ -292,7 +294,7 @@ int main(int argc, char **argv) {
     }
     LOGI(TAG, "quitting");
     app_shutdown();
-    platform_go_home();
+    if (!g_left_for_another_app) platform_go_home(); /* it would cover the app switched to */
     platform_pump();
     SDL_GL_DeleteContext(gl);
     SDL_DestroyWindow(win);

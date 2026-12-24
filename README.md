@@ -278,6 +278,9 @@ player against a stand-in for the TV's pipeline:
   or dies part-way;
 - the MP2 refusal.
 
+`tests/player_requests.py` runs the same player over a pipeline that keeps
+time: subtitle changes while paused, seeks on servers that can't, stalled files, sound that changes part-way.
+
 GitHub Actions runs the same tests on every push and pull request.
 
 ## Testing on the TV

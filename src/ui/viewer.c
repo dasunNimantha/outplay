@@ -20,6 +20,8 @@
 #define TAG "viewer"
 #define INFO_VISIBLE_MS 3500
 #define FADE_SPEED 9.0f
+/* The slideshow's progress bar moves this often: each redraw draws the whole photo again. */
+#define PROGRESS_REDRAW_MS 80
 /* fit-width pages are drawn this tall at most (the GPU's texture limit is at least 4096) */
 #define MAX_PAGE_H 4096
 #define SCROLL_STEP 240.0f
@@ -149,6 +151,7 @@ static struct {
     char **titles;
     int count, index;
     bool slideshow;
+    int64_t progress_drawn_ms;
     int64_t shown_since_ms; /* when the current photo appeared (the slideshow counts from it) */
     /* the Slideshow hint as last drawn, a button for the pointer (width 0: not on screen) */
     float slideshow_hint_x, slideshow_hint_w;
@@ -462,12 +465,12 @@ int viewer_tick(void) {
     }
     if (v.slideshow && shown && (shown->ready || shown->failed)) {
         if (now - v.shown_since_ms >= slideshow_ms()) show(v.index + 1);
-        moving = true; /* the progress bar */
+        if (now - v.progress_drawn_ms >= PROGRESS_REDRAW_MS) v.progress_drawn_ms = now, v.dirty = true;
     }
     slideshow_music_tick();
     if (v.info_until_ms && now > v.info_until_ms) v.info_until_ms = 0, v.dirty = true;
     if (moving) v.dirty = true;
-    return moving ? 0 : (v.info_until_ms ? 100 : 500);
+    return moving ? 0 : v.slideshow ? PROGRESS_REDRAW_MS / 2 : v.info_until_ms ? 100 : 500;
 }
 
 bool viewer_needs_redraw(void) { return v.dirty; }

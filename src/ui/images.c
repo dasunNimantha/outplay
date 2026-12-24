@@ -35,6 +35,8 @@
    600 px on the long side keeps them sharp; at most 48 textures stay resident (~65 MB worst case). */
 #define MAX_W 600
 #define MAX_H 600
+/* A media server's covers are decoded at full size: 100 MB at most. */
+#define MAX_COVER_PIXELS (25 * 1000 * 1000)
 #define MAX_TEX 48
 #define WORKERS 2
 #define REVALIDATE_MS (7LL * 24 * 3600 * 1000)
@@ -240,11 +242,20 @@ static void process(Job *j) {
         free(path);
         return;
     }
-    size_t len = 0;
-    char *bytes = any_file_read(path, &len);
-    int w = 0, h = 0, ch;
-    unsigned char *px = bytes ? stbi_load_from_memory((unsigned char *)bytes, (int)len, &w, &h, &ch, 4) : NULL;
-    free(bytes);
+    int w = 0, h = 0;
+    unsigned char *px;
+    if (local) { /* may be straight from a camera, too large to decode at full size */
+        char error[128];
+        px = picture_load(path, MAX_W, MAX_H, &w, &h, NULL, NULL, error, sizeof error);
+    } else {
+        size_t length = 0;
+        char *bytes = file_read(path, &length);
+        int channels;
+        bool fits = bytes && stbi_info_from_memory((unsigned char *)bytes, (int)length, &w, &h, &channels) &&
+                    (int64_t)w * h <= MAX_COVER_PIXELS;
+        px = fits ? stbi_load_from_memory((unsigned char *)bytes, (int)length, &w, &h, &channels, 4) : NULL;
+        free(bytes);
+    }
     if (!local) {
         if (px) touch(path);
         else unlink(path); /* a broken cached copy is fetched or made again next time */
@@ -411,6 +422,7 @@ static void evict_one(void) {
 
 void images_retry_under(const char *folder) {
     size_t length = strlen(folder);
+    while (length && folder[length - 1] == '/') length--; /* a share's root is "smb://id/" */
     const char *k;
     void *v;
     pthread_mutex_lock(&g_mu);

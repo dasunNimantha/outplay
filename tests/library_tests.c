@@ -314,6 +314,31 @@ static void test_local(void) {
     free(usb), free(partition), free(show), free(system_folder);
 }
 
+static bool lists(const EntryList *list, const char *name) {
+    for (int i = 0; i < list->count; i++)
+        if (strcmp(list->items[i].name, name) == 0) return true;
+    return false;
+}
+
+/* A picture named like a video is its artwork only when the video shows it; other photos stay listed. */
+static void test_photos_beside_videos(void) {
+    char folder[] = "/tmp/outplay-photos-XXXXXX";
+    CHECK(mkdtemp(folder) != NULL);
+    static const char *const FILES[] = {"IMG_0001.HEIC", "IMG_0001.MOV", "IMG_0002.JPG", "IMG_0002.MOV", "IMG_0003.jpg",
+                                        "IMG_0003.MOV", "Film.mkv", "Film.jpg", "Other.mkv", "Other-poster.jpg", "cover.jpg"};
+    char *paths[ARRAY_LEN(FILES)];
+    for (size_t i = 0; i < ARRAY_LEN(FILES); i++) paths[i] = str_printf("%s/%s", folder, FILES[i]), write_file(paths[i]);
+    EntryList list = {0};
+    char error[64];
+    CHECK(local_list(folder, &list, error, sizeof error));
+    CHECK(lists(&list, "IMG_0001.HEIC") && lists(&list, "IMG_0002.JPG") && lists(&list, "IMG_0003.jpg"));
+    CHECK(!lists(&list, "Film.jpg") && !lists(&list, "Other-poster.jpg") && !lists(&list, "cover.jpg"));
+    CHECK(list.count == 8);
+    entry_list_free(&list);
+    for (size_t i = 0; i < ARRAY_LEN(FILES); i++) unlink(paths[i]), free(paths[i]);
+    rmdir(folder);
+}
+
 static void test_drive_name(void) {
     char name[128];
     drive_display_name("SanDisk ", "Ultra Fit       ", name, sizeof name);
@@ -370,6 +395,8 @@ static void test_resume(void) {
     resume_close();
     resume_open(path); /* persisted */
     CHECK(resume_get("/a.mkv") == 600000);
+    resume_set("/a.mkv", &a, 700000, 1320000, 6); /* looked up again after a change */
+    CHECK(resume_get("/a.mkv") == 700000);
     resume_set("/a.mkv", &a, 1310000, 1320000, 6); /* watched to the end: forgotten */
     CHECK(resume_get("/a.mkv") == 0);
     resume_close();
@@ -485,6 +512,8 @@ static void test_sources(void) {
 
 static void test_lyrics(void) {
     Lyrics lyrics;
+    CHECK(!lyrics_parse("no time stamps\n", &lyrics));
+    lyrics_free(&lyrics);
     CHECK(lyrics_parse("[ar:Someone]\n[offset:+500]\n[00:12.50]First line\n[00:05.00][00:30.1]Chorus\nno time\n[01:02.345] Last \n", &lyrics));
     CHECK(lyrics.count == 4);
     if (lyrics.count == 4) {
@@ -504,6 +533,7 @@ static void test_lyrics(void) {
 
 int main(void) {
     test_lyrics();
+    test_photos_beside_videos();
     test_folder_id();
     test_hidden_folders();
     test_entry_list_remove();

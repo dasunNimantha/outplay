@@ -60,7 +60,7 @@ static int jpeg_orientation(const unsigned char *data, size_t size) {
             size_t tiff_size = length - 8;
             bool little = tiff[0] == 'I';
             uint32_t ifd = read32(tiff + 4, little);
-            if (ifd + 2 > tiff_size) return 1;
+            if (ifd > tiff_size - 2) return 1;
             unsigned count = read16(tiff + ifd, little);
             for (unsigned k = 0; k < count; k++) {
                 size_t at = ifd + 2 + (size_t)k * 12;

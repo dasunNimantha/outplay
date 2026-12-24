@@ -13,6 +13,18 @@
 
 static cJSON *g_points;
 static char *g_path;
+/* The points by location, as a folder of thousands of files looks up each one. Built when asked for
+   after a change. */
+static StrMap g_by_location;
+
+static void forget_index(void) { strmap_free(&g_by_location, NULL); }
+
+static const cJSON *find_point(const char *location) {
+    if (!g_by_location.count)
+        for (cJSON *point = g_points ? g_points->child : NULL; point; point = point->next)
+            if (!strmap_has(&g_by_location, point->string)) strmap_put(&g_by_location, point->string, point);
+    return strmap_get(&g_by_location, location);
+}
 
 void resume_open(const char *path) {
     resume_close();
@@ -27,7 +39,7 @@ void resume_open(const char *path) {
 }
 
 int64_t resume_get(const char *location) {
-    const cJSON *point = cJSON_GetObjectItemCaseSensitive(g_points, location);
+    const cJSON *point = find_point(location);
     const cJSON *position = cJSON_GetObjectItemCaseSensitive(point, "position_ms");
     return cJSON_IsNumber(position) ? (int64_t)position->valuedouble : 0;
 }
@@ -55,6 +67,7 @@ static void save(void) {
 void resume_set(const char *location, const ResumeDetails *details, int64_t position_ms, int64_t duration_ms,
                 int64_t now_epoch_ms) {
     if (!g_points || !location) return;
+    forget_index();
     cJSON_DeleteItemFromObjectCaseSensitive(g_points, location);
     bool worth_keeping = position_ms >= RESUME_MIN_MS && (duration_ms <= 0 || position_ms < duration_ms - RESUME_END_MARGIN_MS);
     if (worth_keeping) {
@@ -79,7 +92,7 @@ static double number_field_or(const cJSON *point, const char *name, double fallb
 static double number_field(const cJSON *point, const char *name) { return number_field_or(point, name, 0); }
 
 bool resume_tracks(const char *location, int *audio_stream, int *subtitle_stream) {
-    const cJSON *point = cJSON_GetObjectItemCaseSensitive(g_points, location);
+    const cJSON *point = find_point(location);
     if (!point) return false;
     *audio_stream = (int)number_field_or(point, "audio_stream", -1);
     *subtitle_stream = (int)number_field_or(point, "subtitle_stream", -1);
@@ -117,6 +130,7 @@ void resume_items_free(ResumeItem *items, int count) {
 }
 
 void resume_close(void) {
+    forget_index();
     cJSON_Delete(g_points);
     g_points = NULL;
     free(g_path);

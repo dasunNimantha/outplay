@@ -131,6 +131,7 @@ static struct {
     float bars[SPECTRUM_BANDS];
     Lyrics lyrics;
     int lyric_line;
+    int64_t music_position_drawn; /* a seek while paused moves the bar */
     Motion lyric_slide;    /* 1 → 0 as a new line moves up into place */
     Motion button_lift[5];
     Motion buffering_alpha;
@@ -206,6 +207,7 @@ static void take_lyrics(void) {
         g.lyrics = g_lyrics_found.lyrics;
         g_lyrics_found.lyrics = (Lyrics){0};
         g.lyric_line = -1;
+        g.dirty = true;
     }
     g_lyrics_found.ready = false;
     pthread_mutex_unlock(&g_lyrics_lock);
@@ -816,7 +818,7 @@ static bool animate(float dt) {
     return moving;
 }
 
-static void music_animate(float dt, int64_t position);
+static bool music_animate(float dt, int64_t position);
 
 int player_screen_tick(void) {
     PlayerStatus previous = g.status;
@@ -830,11 +832,10 @@ int player_screen_tick(void) {
     int64_t subtitle_delay_ms = g_subtitle_delay_ms + (g.music ? 0 : VIDEO_DISPLAY_LATENCY_MS);
     int64_t subtitle_clock = position >= 0 ? position - subtitle_delay_ms * NS_PER_MS : position;
     if (update_shown_subtitles(subtitle_clock)) g.dirty = true;
-    if (g.music) { /* the visualizer, the bar and the lyrics move every frame */
+    if (g.music) { /* the visualizer, the bar and the lyrics move every frame while it plays */
         take_lyrics();
         int64_t now = mono_ms();
-        music_animate(MIN(0.05f, (now - g.last_tick_ms) / 1000.0f), position);
-        g.dirty = true;
+        if (music_animate(MIN(0.05f, (now - g.last_tick_ms) / 1000.0f), position)) g.dirty = true;
     }
     if (g.osd_alpha.value > 0) {
         char clock[32];
@@ -1417,14 +1418,19 @@ void player_screen_pointer(float x, float y, bool click) {
     if (click) music_press(MUSIC_PLAY);
 }
 
-/* Per frame: the bars follow the sound (quick up, slow down), the lyric line, the focus lift. */
-static void music_animate(float dt, int64_t position) {
+/* Per frame: the bars follow the sound (quick up, slow down), the lyric line, the focus lift. False when
+   nothing moved. */
+static bool music_animate(float dt, int64_t position) {
     uint8_t levels[SPECTRUM_BANDS];
     bool heard = g.player && !g.status.paused && player_spectrum(g.player, levels);
+    bool moving = !g.status.paused || position != g.music_position_drawn;
+    g.music_position_drawn = position;
     for (int i = 0; i < SPECTRUM_BANDS; i++) {
         float target = heard ? levels[i] / 255.0f : 0;
         float speed = target > g.bars[i] ? 0.55f : 0.12f;
         g.bars[i] += (target - g.bars[i]) * (1 - powf(1 - speed, dt * 60));
+        if (!heard && g.bars[i] < 0.004f) g.bars[i] = 0; /* less than a pixel: settled */
+        moving |= g.bars[i] > 0;
     }
     if (g.lyrics.count && position >= 0) {
         int line = lyrics_line_at(&g.lyrics, (position - g.status.start_pts_ns) / NS_PER_MS);
@@ -1434,11 +1440,12 @@ static void music_animate(float dt, int64_t position) {
             motion_to(&g.lyric_slide, 0);
         }
     }
-    motion_step(&g.lyric_slide, dt, MOTION_SMOOTH);
+    moving |= motion_step(&g.lyric_slide, dt, MOTION_SMOOTH);
     for (int i = 0; i < MUSIC_BUTTONS; i++) {
         motion_to(&g.button_lift[i], g.music_focus == i ? 1 : 0);
-        motion_step(&g.button_lift[i], dt, MOTION_SNAPPY);
+        moving |= motion_step(&g.button_lift[i], dt, MOTION_SNAPPY);
     }
+    return moving;
 }
 
 /* The cover, blown up and dimmed behind everything: the room takes the album's colours. */

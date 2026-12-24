@@ -149,12 +149,13 @@ static char *folder_art(const char *folder) {
 
 /* names: the folder's file names, read once, so a video's artwork is looked up without asking the
    file system (each question is a round trip on an SMB or NFS share). */
+static const char *const ART_SUFFIXES[] = {"-poster.jpg", ".jpg", "-poster.png", ".png", "-thumb.jpg"};
+
 static char *file_art(const char *folder, const char *name, const StrMap *names) {
-    static const char *const SUFFIXES[] = {"-poster.jpg", ".jpg", "-poster.png", ".png", "-thumb.jpg"};
     const char *dot = strrchr(name, '.');
     if (!dot) return NULL;
-    for (size_t i = 0; i < ARRAY_LEN(SUFFIXES); i++) {
-        char *candidate = str_printf("%.*s%s", (int)(dot - name), name, SUFFIXES[i]);
+    for (size_t i = 0; i < ARRAY_LEN(ART_SUFFIXES); i++) {
+        char *candidate = str_printf("%.*s%s", (int)(dot - name), name, ART_SUFFIXES[i]);
         bool found = strmap_has(names, candidate);
         char *path = found ? str_printf("%s/%s", folder, candidate) : NULL;
         free(candidate);
@@ -178,20 +179,29 @@ static char *base_name(const char *name) {
     return xstrndup(name, dot ? (size_t)(dot - name) : strlen(name));
 }
 
-/* Artwork of the folder's videos and songs, which they show instead of being listed as photos:
-   <video>.jpg, <video>-poster.jpg, <video>-thumb.jpg, and poster/folder/cover/fanart in a folder
-   that has any. */
+/* Named by a camera or phone: a photo beside a video of that name is one too (iPhone Live Photos). */
+static bool is_camera_name(const char *name) {
+    static const char *const PREFIXES[] = {"IMG_", "DSC", "PXL_"};
+    for (size_t i = 0; i < ARRAY_LEN(PREFIXES); i++)
+        if (strncasecmp(name, PREFIXES[i], strlen(PREFIXES[i])) == 0) return true;
+    return false;
+}
+
+/* Artwork of the folder's videos and songs, which they show instead of being listed as photos: what
+   file_art finds, and poster/folder/cover/fanart in a folder that has any. */
 static bool is_artwork(const char *name, const StrMap *media_bases) {
     if (!media_bases->count) return false;
     static const char *const FOLDER_ART[] = {"poster", "folder", "cover", "fanart"};
     char *base = base_name(name);
     bool artwork = false;
     for (size_t i = 0; i < ARRAY_LEN(FOLDER_ART) && !artwork; i++) artwork = strcasecmp(base, FOLDER_ART[i]) == 0;
-    static const char *const SUFFIXES[] = {"-poster", "-thumb"};
-    for (size_t i = 0; i < ARRAY_LEN(SUFFIXES) && !artwork; i++)
-        if (str_ends(base, SUFFIXES[i])) base[strlen(base) - strlen(SUFFIXES[i])] = 0;
-    artwork = artwork || strmap_has(media_bases, base);
     free(base);
+    for (size_t i = 0; i < ARRAY_LEN(ART_SUFFIXES) && !artwork; i++) {
+        if (!str_ends(name, ART_SUFFIXES[i]) || (ART_SUFFIXES[i][0] == '.' && is_camera_name(name))) continue;
+        char *media_base = xstrndup(name, strlen(name) - strlen(ART_SUFFIXES[i]));
+        artwork = strmap_has(media_bases, media_base);
+        free(media_base);
+    }
     return artwork;
 }
 

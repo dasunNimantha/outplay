@@ -1,11 +1,13 @@
 /* Photos through the real loader (src/library/picture.c): sizes, rotation and where the colours land.
  *   picture_tests <folder of tests/pictures>
  * Formats the FFmpeg it runs with can't read are skipped: HEIF tile grids need 7.1, AV1 needs dav1d. */
+#define _GNU_SOURCE
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../src/library/picture.h"
 
@@ -51,6 +53,20 @@ static void check_picture(const char *folder, const char *name, int expected_w, 
     free(rgba);
 }
 
+/* An EXIF block that points far outside itself: ignored, not followed. */
+static void check_bad_exif(void) {
+    static const unsigned char PHOTO[] = {0xFF, 0xD8, 0xFF, 0xE1, 0, 24, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0,
+                                          0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xD9};
+    char path[] = "/tmp/outplay-exif-XXXXXX.jpg", error[128];
+    int fd = mkstemps(path, 4), w, h;
+    bool written = fd >= 0 && write(fd, PHOTO, sizeof PHOTO) == (ssize_t)sizeof PHOTO;
+    if (fd >= 0) close(fd);
+    unsigned char *rgba = picture_load(path, 100, 100, &w, &h, NULL, NULL, error, sizeof error);
+    if (!written || rgba) printf("FAILED bad EXIF\n"), failures++;
+    free(rgba);
+    unlink(path);
+}
+
 int main(int argc, char **argv) {
     const char *folder = argc > 1 ? argv[1] : "tests/pictures";
     /* the quadrants as stored: red, green / blue, white; yellow in the bottom-right corner */
@@ -72,6 +88,7 @@ int main(int argc, char **argv) {
     bool heif = LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(61, 1, 100);
     /* FFmpeg's own av1 decoder needs hardware: only dav1d decodes AVIF here */
     bool av1 = avcodec_find_decoder_by_name("libdav1d") != NULL;
+    check_bad_exif();
     check_picture(folder, "grid.heic", 1920, 1440, UPRIGHT, 5, tile_grids);
     check_picture(folder, "rotated.heic", 1440, 1920, TURNED, 5, tile_grids);
     check_picture(folder, "single.heic", 640, 480, UPRIGHT, 5, heif);

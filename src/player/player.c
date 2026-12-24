@@ -50,6 +50,8 @@ static const AVRational NS_TIME_BASE = {1, (int)NS_PER_SEC};
 /* Surround the TV can't decode (DTS, TrueHD) is sent on as Dolby Digital 5.1 at this rate, the
    highest AC3 allows: the TV plays AC3 itself and passes it on to a soundbar or receiver. */
 #define REENCODE_BIT_RATE 640000
+/* A full buffer stays full while paused; resuming ends the wait at once. */
+#define PAUSED_FEED_RETRY_MS 500
 /* no picture this long after the pipeline loaded: the decoder isn't going to show one */
 #define FIRST_PICTURE_TIMEOUT_MS 10000
 #define REENCODE_RESYNC_NS (100 * 1000000LL)
@@ -61,6 +63,9 @@ static const AVRational NS_TIME_BASE = {1, (int)NS_PER_SEC};
 typedef struct {
     AVCodecContext *decoder;
     SwrContext *resampler;
+    /* what the resampler was made for: a stream can change these part-way */
+    AVChannelLayout resampler_layout;
+    int resampler_format, resampler_rate;
     int out_rate, out_channels;
     uint8_t *pcm;
     int pcm_capacity; /* bytes */
@@ -204,6 +209,24 @@ static void fail(Player *p, const char *fmt, ...) {
 }
 
 static void sleep_ms(int ms) { usleep((useconds_t)ms * 1000); }
+
+static struct timespec deadline_after(int ms) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    int64_t ns = until.tv_nsec + ms * 1000000LL;
+    until.tv_sec += (time_t)(ns / NS_PER_SEC);
+    until.tv_nsec = (long)(ns % NS_PER_SEC);
+    return until;
+}
+
+/* Sleeps up to ms; a stop, a seek, a subtitle change, or pausing and resuming end it early. (Music has no
+   subtitles and never takes such a request, so it mustn't wait for one.) */
+static void wait_for_request(Player *p, int ms) {
+    struct timespec until = deadline_after(ms);
+    pthread_mutex_lock(&p->lock);
+    if (!p->stop && !p->seek_pending && !(p->video && p->subtitle_request)) pthread_cond_timedwait(&p->wakeup, &p->lock, &until);
+    pthread_mutex_unlock(&p->lock);
+}
 
 static bool interrupted(const Player *p) { return p->stop || (p->seek_pending && p->seeks_allowed); }
 
@@ -453,7 +476,7 @@ static bool open_input(Player *p) {
         char reason[128];
         av_strerror(err, reason, sizeof reason);
         LOGI(TAG, "open attempt %d failed (%s)%s", attempt, reason, attempt < OPEN_ATTEMPTS ? "; trying again" : "");
-        if (attempt < OPEN_ATTEMPTS) sleep_ms(700 * attempt);
+        if (attempt < OPEN_ATTEMPTS) wait_for_request(p, 700 * attempt);
     }
     if (err < 0) {
         char reason[128];
@@ -541,18 +564,28 @@ static bool open_software_audio(Player *p, bool surround) {
 }
 
 /* The resampler is created on the first decoded frame: some decoders only report their channel
-   layout and sample format then. */
+   layout and sample format then. Joined files and broadcasts also change them part-way. */
 static bool ensure_resampler(SoftwareAudio *sa, const AVFrame *frame) {
-    if (sa->resampler) return true;
     /* a layout the decoder left unspecified (only a channel count): the usual one for that count */
-    AVChannelLayout in_layout;
+    AVChannelLayout in_layout = {0};
     if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) av_channel_layout_default(&in_layout, frame->ch_layout.nb_channels);
-    else av_channel_layout_copy(&in_layout, &frame->ch_layout);
+    else if (av_channel_layout_copy(&in_layout, &frame->ch_layout) < 0) return false;
+    if (sa->resampler) {
+        if (sa->resampler_format == frame->format && sa->resampler_rate == frame->sample_rate &&
+            av_channel_layout_compare(&sa->resampler_layout, &in_layout) == 0) {
+            av_channel_layout_uninit(&in_layout);
+            return true;
+        }
+        LOGI(TAG, "the sound changes to %d channels at %d Hz", in_layout.nb_channels, frame->sample_rate);
+        swr_free(&sa->resampler);
+    }
     AVChannelLayout out_layout = sa->encoder ? (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1 : (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
     enum AVSampleFormat out_format = sa->encoder ? AV_SAMPLE_FMT_FLTP : AV_SAMPLE_FMT_S16;
     int allocated = swr_alloc_set_opts2(&sa->resampler, &out_layout, out_format, sa->out_rate, &in_layout,
                                         (enum AVSampleFormat)frame->format, frame->sample_rate, 0, NULL);
-    av_channel_layout_uninit(&in_layout);
+    av_channel_layout_uninit(&sa->resampler_layout);
+    sa->resampler_layout = in_layout;
+    sa->resampler_format = frame->format, sa->resampler_rate = frame->sample_rate;
     if (allocated < 0 || !sa->resampler || swr_init(sa->resampler) < 0) {
         swr_free(&sa->resampler);
         return false;
@@ -563,6 +596,7 @@ static bool ensure_resampler(SoftwareAudio *sa, const AVFrame *frame) {
 static void close_software_audio(SoftwareAudio *sa) {
     avcodec_free_context(&sa->decoder);
     swr_free(&sa->resampler);
+    av_channel_layout_uninit(&sa->resampler_layout);
     free(sa->pcm);
     avcodec_free_context(&sa->encoder);
     if (sa->fifo) av_audio_fifo_free(sa->fifo);
@@ -812,19 +846,6 @@ static void describe_streams(Player *p) {
 
 /* ---- feeding */
 
-/* Feeds one access unit, waiting while the pipeline's buffer is full. False when a seek or stop
-   interrupted the wait (the unit is dropped). */
-/* Sleeps up to ms, waking for a stop or seek (a pending subtitle change waits for the feed to finish). */
-static void wait_for_room(Player *p, int ms) {
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_nsec += (long)ms * 1000000L;
-    if (until.tv_nsec >= 1000000000L) until.tv_sec++, until.tv_nsec -= 1000000000L;
-    pthread_mutex_lock(&p->lock);
-    if (!p->stop && !p->seek_pending) pthread_cond_timedwait(&p->wakeup, &p->lock, &until);
-    pthread_mutex_unlock(&p->lock);
-}
-
 /* A decoder that neither shows a picture nor reports an error would leave a black screen for good. */
 static void watch_first_picture(Player *p) {
     pthread_mutex_lock(&p->lock);
@@ -834,6 +855,10 @@ static void watch_first_picture(Player *p) {
     if (silent) fail(p, "The TV's decoder showed no picture for %s", p->status.video_desc);
 }
 
+static void apply_subtitle_request(Player *p);
+
+/* Feeds one access unit, waiting while the pipeline's buffer is full. False when a seek or stop
+   interrupted the wait (the unit is dropped). */
 static bool feed(Player *p, const void *data, size_t size, int64_t pts_ns, int es) {
     for (int attempt = 0;; attempt++) {
         pthread_mutex_lock(&p->pipeline_lock);
@@ -855,12 +880,13 @@ static bool feed(Player *p, const void *data, size_t size, int64_t pts_ns, int e
             return true;
         }
         if (attempt == 0) p->full_waits[es]++;
+        apply_subtitle_request(p); /* here, as this wait lasts as long as a pause does */
         if (interrupted(p) || p->status.state == PLAYER_FAILED) return false;
         log_stats(p);
         watch_first_picture(p);
-        /* a full buffer drains at the playback rate: polling it every 5 ms only burns CPU; the wait
-           ends early for a seek or stop */
-        wait_for_room(p, attempt < 4 ? 5 : 25);
+        /* a full buffer drains at the playback rate, and not at all while paused: polling it every
+           5 ms only burns CPU; the wait ends early for a request */
+        wait_for_request(p, p->paused ? PAUSED_FEED_RETRY_MS : attempt < 4 ? 5 : 25);
     }
 }
 
@@ -880,6 +906,9 @@ static bool feed_video_packet(Player *p, AVPacket *pkt) {
                     pthread_mutex_lock(&p->pipeline_lock);
                     pipeline_seek_ms(p->pipeline, pts / 1000000);
                     pthread_mutex_unlock(&p->pipeline_lock);
+                    pthread_mutex_lock(&p->lock);
+                    if (!p->seek_pending) p->seek_clock_target_ns = pts; /* or no frame would settle the seek */
+                    pthread_mutex_unlock(&p->lock);
                 }
                 p->pending_seek_check_ns = NO_PTS;
             }
@@ -1105,7 +1134,9 @@ static SubtitleItem *read_sidecar(const char *location, int canvas_w, int canvas
     size_t length = 0;
     char *text = any_file_read(location, &length);
     if (!text) return NULL;
-    if (!valid_utf8((const unsigned char *)text, length)) {
+    /* UTF-16 files start with a byte order mark; FFmpeg's subtitle readers convert those themselves */
+    bool utf16 = length >= 2 && (memcmp(text, "\xFF\xFE", 2) == 0 || memcmp(text, "\xFE\xFF", 2) == 0);
+    if (!utf16 && !valid_utf8((const unsigned char *)text, length)) {
         size_t converted_length = 0;
         char *converted = cp1252_to_utf8((const unsigned char *)text, length, &converted_length);
         free(text);
@@ -1253,6 +1284,19 @@ static bool wait_loaded(Player *p) {
     return loaded;
 }
 
+/* False too when the player was closed meanwhile: a read that was stuck may return long after the next
+   file has taken the TV's decoder. */
+static bool start_pipeline(Player *p, const char *payload) {
+    pthread_mutex_lock(&p->pipeline_lock);
+    bool ok = !p->stop;
+    if (ok) {
+        p->pipeline = pipeline_create();
+        ok = pipeline_load(p->pipeline, payload, on_pipeline_event, p);
+    }
+    pthread_mutex_unlock(&p->pipeline_lock);
+    return ok && wait_loaded(p);
+}
+
 static bool load_pipeline(Player *p, int64_t first_pts_ns) {
     const AVCodecParameters *v = p->video->codecpar;
     LoadParams params = {
@@ -1288,12 +1332,9 @@ static bool load_pipeline(Player *p, int64_t first_pts_ns) {
     }
     char *payload = build_load_payload(&params);
     LOGI(TAG, "load: %s", payload);
-    p->pipeline = pipeline_create();
-    pthread_mutex_lock(&p->pipeline_lock);
-    bool ok = pipeline_load(p->pipeline, payload, on_pipeline_event, p);
-    pthread_mutex_unlock(&p->pipeline_lock);
+    bool started = start_pipeline(p, payload);
     free(payload);
-    if (!ok || !wait_loaded(p)) {
+    if (!started) {
         if (!p->stop) fail(p, "The TV's decoder didn't start");
         return false;
     }
@@ -1381,7 +1422,7 @@ static void do_seek(Player *p) {
     pthread_mutex_unlock(&p->lock);
 }
 
-static void handle_requests(Player *p) {
+static void apply_subtitle_request(Player *p) {
     pthread_mutex_lock(&p->lock);
     int subtitle_request = p->subtitle_request;
     p->subtitle_request = 0;
@@ -1404,12 +1445,18 @@ static void handle_requests(Player *p) {
             pthread_mutex_unlock(&p->lock);
         }
     }
+}
+
+static void handle_requests(Player *p) {
+    apply_subtitle_request(p);
     if (p->seek_pending) do_seek(p);
 }
 
 /* ---- the player thread */
 
 #define READ_RETRIES 20 /* about 20 s of failed reads before giving up */
+#define READ_RETRY_MS 1000
+#define DAMAGE_RETRY_MS 20 /* damaged data doesn't get better by waiting, but the next read can be past it */
 
 /* Whether a failed read is the end of the file. avio reports a failed read of the underlying file
    (EIO from a share that went away) as end of file too, with the error kept in pb->error; and an
@@ -1424,14 +1471,18 @@ static bool really_ended(const Player *p, int err) {
     return true;
 }
 
-static void wait_for_request(Player *p, int ms) {
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_nsec += (long)ms * 1000000L;
-    if (until.tv_nsec >= 1000000000L) until.tv_sec++, until.tv_nsec -= 1000000000L;
-    pthread_mutex_lock(&p->lock);
-    if (!p->stop && !p->seek_pending && !p->subtitle_request) pthread_cond_timedwait(&p->wakeup, &p->lock, &until);
-    pthread_mutex_unlock(&p->lock);
+/* Waits before a failed read is tried again: a dropped connection or a share that went away is not the
+   end of the file, which would clear its resume point and start Up Next. */
+static void wait_to_retry_read(Player *p, int err, int attempt) {
+    char reason[128];
+    av_strerror(err, reason, sizeof reason);
+    LOGI(TAG, "read failed (%s), retry %d", reason, attempt);
+    if (p->format->pb) p->format->pb->error = 0, p->format->pb->eof_reached = 0;
+    wait_for_request(p, err == AVERROR_INVALIDDATA ? DAMAGE_RETRY_MS : READ_RETRY_MS);
+}
+
+static void fail_read(Player *p, int err) {
+    fail(p, err == AVERROR_INVALIDDATA ? "The file is damaged from here on" : "Lost the connection to the file");
 }
 
 /* Reads up to the first video packet; earlier audio/subtitle packets are kept to be fed after the
@@ -1439,7 +1490,7 @@ static void wait_for_request(Player *p, int ms) {
 static bool read_until_first_video(Player *p, AVPacket **held, int *held_count, int held_max) {
     while (!p->stop) {
         if (av_read_frame(p->format, p->packet) < 0) return false;
-        if (p->packet->stream_index == p->video->index) return true;
+        if (p->packet->stream_index == p->video->index) return !p->stop;
         if (*held_count < held_max) {
             held[*held_count] = av_packet_clone(p->packet);
             (*held_count)++;
@@ -1595,31 +1646,29 @@ static void *play_music(Player *p) {
         }
         log_stats(p);
         if (ended) {
-            if (queued_ns == 0) {
+            if (queued_ns == 0 && p->status.state != PLAYER_ENDED) {
                 pthread_mutex_lock(&p->lock);
-                if (p->status.state != PLAYER_ENDED) LOGI(TAG, "end of music");
                 p->status.state = PLAYER_ENDED;
                 pthread_mutex_unlock(&p->lock);
+                LOGI(TAG, "end of music");
                 notify(p);
             }
             wait_for_request(p, 100);
             continue;
         }
         if (paused_now || queued_ns > MUSIC_AHEAD_MS * 1000000LL) {
-            wait_for_room(p, 40);
+            wait_for_request(p, 40);
             continue;
         }
         int err = av_read_frame(p->format, p->packet);
         if (err < 0) {
             if (p->stop || p->seek_pending) continue;
             if (!really_ended(p, err) && ++read_errors <= READ_RETRIES) {
-                LOGI(TAG, "read failed, retry %d", read_errors);
-                if (p->format->pb) p->format->pb->error = 0, p->format->pb->eof_reached = 0;
-                wait_for_request(p, 1000);
+                wait_to_retry_read(p, err, read_errors);
                 continue;
             }
             if (!really_ended(p, err) && err != AVERROR_EOF) {
-                fail(p, "Lost the connection to the file");
+                fail_read(p, err);
                 break;
             }
             music_queue_packet(p, device, NULL, &queued_end_ns); /* the decoder's last frames */
@@ -2018,34 +2067,31 @@ static void *play_software_video(Player *p) {
         bool decoder_done = sv->decoder_done;
         pthread_mutex_unlock(&p->lock);
         if (ended) {
-            if (decoder_done && queued_ns == 0 && video_frames_waiting(&sv->frames) == 0 && !sv->sound_held) {
+            if (p->status.state == PLAYER_PLAYING && decoder_done && queued_ns == 0 && video_frames_waiting(&sv->frames) == 0 &&
+                !sv->sound_held) {
                 pthread_mutex_lock(&p->lock);
-                if (p->status.state == PLAYER_PLAYING) {
-                    p->status.state = PLAYER_ENDED;
-                    LOGI(TAG, "end of file");
-                }
+                p->status.state = PLAYER_ENDED;
                 pthread_mutex_unlock(&p->lock);
+                LOGI(TAG, "end of file");
                 notify(p);
             }
-            wait_for_request(p, 10);
+            wait_for_request(p, p->status.state == PLAYER_ENDED ? 100 : 10);
             continue;
         }
         bool sound_full = !sv->device || queued_ns > MUSIC_AHEAD_MS * 1000000LL;
         if ((sound_full && packets_waiting >= VIDEO_PACKETS_AHEAD) || packets_waiting == VIDEO_PACKET_CAPACITY) {
-            wait_for_room(p, 10);
+            wait_for_request(p, 10);
             continue;
         }
         int err = av_read_frame(p->format, p->packet);
         if (err < 0) {
             if (p->stop || p->seek_pending) continue;
             if (!really_ended(p, err) && ++read_errors <= READ_RETRIES) {
-                LOGI(TAG, "read failed, retry %d", read_errors);
-                if (p->format->pb) p->format->pb->error = 0, p->format->pb->eof_reached = 0;
-                wait_for_request(p, 1000);
+                wait_to_retry_read(p, err, read_errors);
                 continue;
             }
             if (!really_ended(p, err) && err != AVERROR_EOF) {
-                fail(p, "Lost the connection to the file");
+                fail_read(p, err);
                 break;
             }
             if (p->audio) music_queue_packet(p, sv->device, NULL, &sv->queued_end_ns); /* the sound decoder's last frames */
@@ -2148,12 +2194,9 @@ static void *play_through_media_server(Player *p) {
     char *payload = build_file_load_payload(uri, p->app_id, p->window_id);
     free(uri);
     LOGI(TAG, "load through the media server: %s", payload);
-    p->pipeline = pipeline_create();
-    pthread_mutex_lock(&p->pipeline_lock);
-    bool ok = pipeline_load(p->pipeline, payload, on_pipeline_event, p);
-    pthread_mutex_unlock(&p->pipeline_lock);
+    bool started = start_pipeline(p, payload);
     free(payload);
-    if (!ok || !wait_loaded(p)) {
+    if (!started) {
         if (!p->stop) fail(p, "The TV's player couldn't open this %s file", format_name(p->video->codecpar->codec_id));
         return NULL;
     }
@@ -2286,18 +2329,12 @@ static void *player_main(void *arg) {
                 if (p->stop || p->seek_pending) continue;
                 bool ended = really_ended(p, err);
                 if (!p->eos_pushed && !ended && ++read_errors <= READ_RETRIES) {
-                    /* a dropped connection or a share that went away: not the end of the film, which would
-                       clear its resume point and start Up Next */
-                    char reason[128];
-                    av_strerror(err, reason, sizeof reason);
-                    LOGI(TAG, "read failed (%s), retry %d", reason, read_errors);
-                    if (p->format->pb) p->format->pb->error = 0, p->format->pb->eof_reached = 0;
-                    wait_for_request(p, 1000);
+                    wait_to_retry_read(p, err, read_errors);
                     continue;
                 }
                 const AVIOContext *pb = p->format->pb;
                 if (!p->eos_pushed && !ended && (err != AVERROR_EOF || (pb && pb->error < 0 && pb->error != AVERROR_EOF))) {
-                    fail(p, "Lost the connection to the file");
+                    fail_read(p, err);
                     break;
                 }
                 /* a plain end of file, even if earlier than the duration said, once retrying didn't help */
@@ -2383,6 +2420,7 @@ void player_toggle_pause(Player *p) {
     if (position >= 0) p->clock_frame_pts_ns = position, p->clock_frame_mono_ms = mono_ms();
     p->paused = !p->paused;
     bool paused = p->paused;
+    pthread_cond_broadcast(&p->wakeup);
     pthread_mutex_unlock(&p->lock);
     if (!p->loaded) return;
     pthread_mutex_lock(&p->pipeline_lock);

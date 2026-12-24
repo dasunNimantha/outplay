@@ -87,9 +87,12 @@ int main(void) {
     CHECK(plays_within("3.mp3", 5000));
     tick_for(1500);
     CHECK(slideshow_music_title() == NULL);
+    write_silent_wav(first); /* the songs are back: starting the slideshow again tries them again */
+    slideshow_music_play(NULL);
+    CHECK(plays_within("1.wav", 5000));
     slideshow_music_stop();
 
-    unlink(broken), rmdir(folder);
+    unlink(first), unlink(broken), rmdir(folder);
     printf("%s\n", failures ? "slideshow music tests FAILED" : "slideshow music tests passed");
     return failures ? 1 : 0;
 }
