@@ -19,18 +19,25 @@ Entry *entry_list_add(EntryList *list, EntryKind kind, const char *name, const c
     return entry;
 }
 
+static void entry_free(Entry *entry) {
+    free(entry->name);
+    free(entry->location);
+    free(entry->control_url);
+    free(entry->art);
+    free(entry->synopsis);
+    free(entry->facts);
+    free(entry->cast);
+}
+
 void entry_list_free(EntryList *list) {
-    for (int i = 0; i < list->count; i++) {
-        free(list->items[i].name);
-        free(list->items[i].location);
-        free(list->items[i].control_url);
-        free(list->items[i].art);
-        free(list->items[i].synopsis);
-        free(list->items[i].facts);
-        free(list->items[i].cast);
-    }
+    for (int i = 0; i < list->count; i++) entry_free(&list->items[i]);
     free(list->items);
     *list = (EntryList){0};
+}
+
+void entry_list_remove(EntryList *list, int index) {
+    entry_free(&list->items[index]);
+    memmove(&list->items[index], &list->items[index + 1], sizeof *list->items * (size_t)(--list->count - index));
 }
 
 int natural_compare(const char *a, const char *b) {

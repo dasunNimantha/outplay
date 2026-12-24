@@ -144,8 +144,9 @@ static void set_playing(Pipeline *p, bool playing) {
     pthread_mutex_unlock(&p->lock);
 }
 
-bool pipeline_play(Pipeline *p) { return set_playing(p, true), true; }
-bool pipeline_pause(Pipeline *p) { return set_playing(p, false), true; }
+/* NULL while music plays, as on the TV */
+bool pipeline_play(Pipeline *p) { return p && (set_playing(p, true), true); }
+bool pipeline_pause(Pipeline *p) { return p && (set_playing(p, false), true); }
 bool pipeline_flush(Pipeline *p) { return (void)p, true; }
 
 bool pipeline_seek_ms(Pipeline *p, int64_t ms) {

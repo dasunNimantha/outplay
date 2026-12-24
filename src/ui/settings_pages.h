@@ -1,6 +1,6 @@
 #pragma once
 /* Settings in the browser's Settings section: a menu of its sections (Appearance, Subtitles,
- * Playback, About), each opening as a page of rows; Appearance opens the theme cards. On a page ↑/↓
+ * Playback, Photos and folders, About), each opening as a page of rows; Appearance opens the theme cards. On a page ↑/↓
  * move and ←/→ change a value; Back returns to the menu. The Magic Remote pointer focuses what it
  * is over; a click opens a section, changes a value (‹ lowers, › raises) or, on "Settings" in the
  * title, returns to the menu. Every change is saved at once. */

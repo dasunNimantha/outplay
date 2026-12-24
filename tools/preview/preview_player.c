@@ -114,6 +114,7 @@ void player_select_subtitle(Player *p, int track) { p->status.subtitle_track_cur
 SubtitleQueue *player_subtitles(Player *p) { return &p->subtitles; }
 
 void player_close(Player *p) {
+    if (!p) return;
     subtitle_queue_destroy(&p->subtitles);
     free(p);
 }

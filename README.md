@@ -96,7 +96,7 @@ Outplay looks like webOS's Home Hub, so it feels built into the TV.
   connected USB drive with its name (vendor and model from `/sys/block`) and free space, an
   unplugged drive with when it was last seen (`drives.json`, kept for a day), an online or offline media server,
   TV storage. "Pick up where you left off" sits below.
-- **Settings:** a menu of four sections, each with what it holds now; OK opens a section as its own
+- **Settings:** a menu of five sections, each with what it holds now; OK opens a section as its own
   page, where ←/→ change a row in place, and Back returns to the menu. Every change is saved at once
   in `prefs.json` (`src/ui/settings.c`, `src/ui/settings_pages.c`). With the Magic Remote, pointing
   focuses a row and a click opens a section or changes a value (‹ lowers it), and "Settings" in a
@@ -110,6 +110,8 @@ Outplay looks like webOS's Home Hub, so it feels built into the TV.
     The look applies to text subtitles; picture subtitles (PGS, VobSub) keep their own.
   - **Playback:** a preferred audio language, the ←/→ skip (10, 30 or 60 s) and whether Up Next
     plays the next episode.
+  - **Photos and folders:** how long a slideshow shows each photo (3, 5, 10 or 30 s), its music, and
+    whether hidden folders are left out or listed dimmed.
   - **About:** the version, whether 10-bit H.264 is decoded by the 64-bit helper, and licences.
   - A track chosen for a file (and remembered with its resume point) wins over the preferred
     languages.
@@ -153,19 +155,27 @@ Works on the TV:
   (cifs, nfs) as root through the Homebrew Channel, into Outplay's jail at `/tmp/net/<id>`; NFS uses
   4.1, then 3, with soft mounts so a server that goes away can't hang playback. Saved shares are
   mounted when Outplay starts (their cards show Connected or why not), and every mount is removed on
-  quit. Red on a card edits or removes it. Saved in `<data dir>/servers.json`
+  quit. Edit at the top of an opened source (or Red on its card) changes or removes it; one that
+  doesn't connect opens with Edit focused. Saved in `<data dir>/servers.json`
   (`{"sources":[{"type":"smb","host":…,"share":…,"user":…,"password":…}]}`; the older
   `{"servers":[url]}` list still loads). Tested on the TV: DLNA by address (Plex), SMB and NFS errors
   (wrong password, no NFS server); a successful SMB or NFS mount isn't tested yet.
+- **Hidden folders:** Hide at the top of an opened folder leaves it out of the listings on drives and
+  shares (`<data dir>/hidden.json`, `src/library/hidden.c`). On USB drives it goes by the path on the
+  drive, as the TV names drives anew each time, so the same path on another USB drive is hidden too.
 - **Photos:** JPEG, PNG, GIF, BMP, WebP, TIFF, HEIC/HEIF (iPhone photos) and AVIF in folders on
   drives and shares, with stills as
   thumbnails. The viewer flips with Left/Right (crossfading, the neighbours decoded ahead), OK shows
-  the name, place and size, Play/Yellow runs a slideshow (5 s, looping), and photos are turned
+  the name, place and size, and photos are turned
   upright by their EXIF orientation (HEIF's own rotation for HEIC and AVIF). JPEGs are decoded at
   1/2-1/8 size when that is still big enough. HEIC stored as a grid of tiles (as iPhones do) is put
   together tile by tile straight at the size shown; AVIF is decoded by dav1d.
   PNG, GIF and BMP use stb_image. Artwork beside videos and albums
   (poster.jpg, <video>-poster.jpg, cover.jpg) isn't listed as photos.
+- **Slideshow:** Up/Down (also Play or Yellow, or a click on its hint) in the viewer starts and stops
+  it; it goes round the folder's photos and holds off the TV's screen saver. With "Slideshow music"
+  chosen at the top of a folder of songs (on a drive, a share or a DLNA server), those songs play
+  behind it, in order and round again (`src/ui/slideshow_music.c`).
 - **PDFs:** read with the TV's own PDFium (`/usr/lib/libpdfium.so.1`, loaded at run time): Left/Right
   turn pages, OK switches between the whole page and the page width (Up/Down scroll), CH± jump ten
   pages. Thumbnails show the first page.
@@ -204,7 +214,10 @@ Remote:
 
 - **Browser:** ↑/↓ move, CH± page, OK/→ open, ←/Back go up, Back on the start screen quits.
   The Magic Remote pointer and wheel work too.
-- **Player:** ←/→ seek ±30 s, OK pause, ↑/↓ track menu, CH± chapters, Red start over,
+- **In a folder:** ↑ from the first row reaches the buttons at the top: Edit, Hide, Slideshow music and
+  the view, each shown where it applies.
+- **Photos:** ←/→ previous and next, ↑/↓ start and stop the slideshow, OK shows or hides the details.
+- **Player:** ←/→ seek (30 s unless Settings says otherwise), OK pause, ↑/↓ track menu, CH± chapters, Red start over,
   Info/Green startup timings, Back to the browser.
 
 ## Build and install
@@ -295,8 +308,9 @@ A launch parameter `{"target":"<path or URL>"}` plays straight away; Back then q
 | `src/player/subtitles.c` | subtitle queue between threads, bitmap and ASS conversion |
 | `src/app.c` | switches between the browser and the player |
 | `src/ui/browser.c` | the browser screen |
+| `src/ui/viewer.c`, `src/ui/slideshow_music.c` | the photo viewer and PDF reader; the songs behind a slideshow |
 | `src/ui/player_screen.c` | subtitles, controls and the track menu over the video |
-| `src/library/` | entries and sorting, local and USB listing, DLNA/UPnP (SSDP, description, Browse), saved network sources and their mount scripts |
+| `src/library/` | entries and sorting, local and USB listing, DLNA/UPnP (SSDP, description, Browse), saved network sources and their mount scripts, hidden folders |
 | `src/ui/source_form.c` | the add/edit sheet for network sources, with the on-screen keyboard |
 | `src/net_share_*.c`, `src/root_exec_webos.c` | mounting SMB/NFS as root through the Homebrew Channel |
 | `src/core/` | XML reader, HTTP over FFmpeg's client, URLs, resume points, helpers |

@@ -29,6 +29,7 @@ typedef struct {
     bool waiting;          /* a drive the TV has mounted that Outplay's jail can't see yet */
     int64_t last_seen_ms;  /* epoch ms, for unavailable drives */
     int source_index;      /* network sources the owner added: the index in servers.json, else -1 */
+    bool hidden;           /* a folder the viewer hid, listed because Settings shows them (the browser's) */
 } Entry;
 
 typedef struct {
@@ -38,6 +39,7 @@ typedef struct {
 
 Entry *entry_list_add(EntryList *list, EntryKind kind, const char *name, const char *location);
 void entry_list_free(EntryList *list);
+void entry_list_remove(EntryList *list, int index);
 /* Folders first, then files; names compared naturally ("Episode 2" before "Episode 10"). */
 void entry_list_sort(EntryList *list);
 int natural_compare(const char *a, const char *b);

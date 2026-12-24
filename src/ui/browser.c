@@ -13,6 +13,7 @@
 #include "../core/resume.h"
 #include "../core/util.h"
 #include "../library/entries.h"
+#include "../library/hidden.h"
 #include "../library/local.h"
 #include "../library/sources.h"
 #include "../library/upnp.h"
@@ -84,6 +85,7 @@ typedef struct {
     char *location;    /* folder path, or UPnP object id */
     char *control_url; /* UPnP */
     char *share_id;    /* a share still being mounted: location is set once it is */
+    int source_index;  /* the top of a network source the owner added: which (servers.json), else -1 */
     EntryList entries;
     int focus;
     bool loading;
@@ -160,7 +162,7 @@ static struct {
     Motion rail_hover_glow;
 
     FolderView view;
-    int header_item; /* 0 back, 1..n the crumbs of the folders above, n + 1 the view button */
+    int header_item; /* 0 back, 1..n the crumbs of the folders above, then header_actions, then the view button */
     char *prefs_path;
     char toast[240];
     int64_t toast_until_ms;
@@ -405,6 +407,10 @@ typedef struct {
 
 static void commit_form_source(void);
 
+/* What a folder's top row offers besides going back and the view. */
+typedef enum { HEADER_EDIT, HEADER_HIDE, HEADER_MUSIC, HEADER_ACTION_COUNT } HeaderAction;
+static void focus_header_action(HeaderAction action);
+
 #define PENDING_PLAY_MAX_MS 20000
 
 static void drop_pending_play(void) {
@@ -440,6 +446,7 @@ static void on_share_mounted(void *context, bool ok, const char *path, const cha
             } else {
                 place->loading = false;
                 snprintf(place->error, sizeof place->error, "Couldn't open %s. %s", place->title, error);
+                focus_header_action(HEADER_EDIT); /* the address or password may need changing */
             }
         }
     }
@@ -803,6 +810,18 @@ static void start_listing(Place *place) {
     }
 }
 
+/* Hidden folders are taken out of the list, or marked when Settings shows them. */
+static void apply_hidden_folders(Place *place) {
+    if (place->kind != PLACE_FOLDER) return;
+    for (int i = place->entries.count - 1; i >= 0; i--) {
+        Entry *entry = &place->entries.items[i];
+        if (entry->kind != ENTRY_FOLDER) continue;
+        entry->hidden = hidden_has(entry->location);
+        if (entry->hidden && !settings()->show_hidden_folders) entry_list_remove(&place->entries, i);
+    }
+    if (place->focus >= place->entries.count) place->focus = MAX(0, place->entries.count - 1);
+}
+
 static void take_finished_listing(void) {
     pthread_mutex_lock(&g.lock);
     Listing *job = g.finished;
@@ -816,6 +835,7 @@ static void take_finished_listing(void) {
         place->entries = job->result;
         job->result = (EntryList){0};
         fill_resume_points(&place->entries);
+        apply_hidden_folders(place);
         for (int i = 0; i < MAX_ITEMS; i++) motion_snap(&place->zoom[i], 1);
         if (!job->ok) snprintf(place->error, sizeof place->error, "Couldn't open this folder (%s)", job->error);
         g.dirty = true;
@@ -837,7 +857,10 @@ void browser_init(const char *data_dir, void (*wake)(void)) {
     g.drives_path = str_printf("%s/drives.json", data_dir);
     g.prefs_path = str_printf("%s/prefs.json", data_dir);
     load_prefs();
-    g.stack[0] = (Place){.kind = PLACE_HOME, .title = strdup("Outplay")};
+    char *hidden_path = str_printf("%s/hidden.json", data_dir);
+    hidden_open(hidden_path);
+    free(hidden_path);
+    g.stack[0] = (Place){.kind = PLACE_HOME, .title = strdup("Outplay"), .source_index = -1};
     g.rail_hover = g.rail_hover_shown = -1;
     rebuild_recent();
     rebuild_sources();
@@ -880,7 +903,8 @@ static void open_share(int source_index) {
     char label[160];
     net_source_label(source, label, sizeof label);
     Place *place = &g.stack[++g.depth];
-    *place = (Place){.kind = PLACE_FOLDER, .title = strdup(label), .share_id = strdup(g.shares[slot].id), .loading = true};
+    *place = (Place){.kind = PLACE_FOLDER, .title = strdup(label), .share_id = strdup(g.shares[slot].id),
+                     .source_index = source_index, .loading = true};
     g.listing_serial++;
     if (g.shares[slot].mounted) {
         place->location = strdup(g.shares[slot].path);
@@ -890,6 +914,8 @@ static void open_share(int source_index) {
     }
     g.dirty = true;
 }
+
+static void open_form(int source_index);
 
 static void enter(const Entry *entry) {
     if (g.depth + 1 >= MAX_DEPTH) return;
@@ -907,7 +933,12 @@ static void enter(const Entry *entry) {
         char message[160];
         snprintf(message, sizeof message, entry->kind == ENTRY_SERVER ? "%s isn't answering right now" : "Plug in %s to open it",
                  entry->name);
-        show_toast(message);
+        if (entry->kind == ENTRY_SERVER && entry->source_index >= 0) { /* its address may have changed */
+            open_form(entry->source_index);
+            source_form_set_status(false, message);
+        } else {
+            show_toast(message);
+        }
         return;
     }
     Place *place = &g.stack[++g.depth];
@@ -917,6 +948,7 @@ static void enter(const Entry *entry) {
         .title = strdup(entry->name),
         .location = strdup(entry->kind == ENTRY_SERVER ? "0" : entry->location),
         .control_url = xstrdup(entry->control_url),
+        .source_index = entry->source_index,
     };
     start_listing(place);
     g.dirty = true;
@@ -1310,12 +1342,120 @@ static void change_view(int step);
 
 /* The path shows the current folder and up to two above it. */
 static int first_crumb(void) { return MAX(1, g.depth - 2); }
-/* The crumbs above the current folder are header items 1..n; the view button comes after them. */
-static int header_view_item(void) { return g.depth - first_crumb() + 1; }
+/* The crumbs above the current folder are header items 1..n (0, the back button, when there are none);
+   the folder's actions and then the view button come after them. */
+static int last_crumb_item(void) { return g.depth - first_crumb(); }
+
+static bool is_slideshow_music(const Place *place) {
+    const Settings *prefs = settings();
+    if (!prefs->slideshow_music_on || !place->location) return false;
+    if (strcmp(prefs->slideshow_music_server, place->control_url ? place->control_url : "") != 0) return false;
+    char *key = folder_id(place->location);
+    bool same = strcmp(prefs->slideshow_music, key) == 0;
+    free(key);
+    return same;
+}
+
+static int header_actions(const Place *place, HeaderAction *out) {
+    int count = 0;
+    if (place->source_index >= 0) out[count++] = HEADER_EDIT;
+    if (place->kind == PLACE_FOLDER && g.depth > 1 && place->location) out[count++] = HEADER_HIDE;
+    for (int i = 0; i < place->entries.count; i++)
+        if (place->entries.items[i].kind == ENTRY_AUDIO) {
+            out[count++] = HEADER_MUSIC;
+            break;
+        }
+    return count;
+}
+
+static int header_view_item(void) {
+    HeaderAction actions[HEADER_ACTION_COUNT];
+    return last_crumb_item() + 1 + header_actions(current(), actions);
+}
+
+static void focus_header_action(HeaderAction action) {
+    HeaderAction actions[HEADER_ACTION_COUNT];
+    int count = header_actions(current(), actions);
+    for (int i = 0; i < count; i++)
+        if (actions[i] == action) current()->focus = FOCUS_HEADER, g.header_item = last_crumb_item() + 1 + i;
+}
+
+static const char *header_action_label(const Place *place, HeaderAction action) {
+    switch (action) {
+    case HEADER_EDIT: return "Edit";
+    case HEADER_HIDE: return hidden_has(place->location) ? "Unhide" : "Hide";
+    default: return "Slideshow music";
+    }
+}
+
+static Icon header_action_icon(const Place *place, HeaderAction action) {
+    switch (action) {
+    case HEADER_EDIT: return ICON_SETTINGS;
+    case HEADER_HIDE: return ICON_FOLDER;
+    default: return is_slideshow_music(place) ? ICON_CHECK : ICON_MUSIC;
+    }
+}
+
+static void focus_source(int source_index);
+
+/* The form opens over the network sources, where its result shows. */
+static void edit_current_source(void) {
+    int source_index = current()->source_index;
+    while (g.depth > 0) go_back();
+    focus_source(source_index);
+    open_form(source_index);
+}
+
+static void toggle_hidden_folder(void) {
+    Place *place = current();
+    bool hide = !hidden_has(place->location);
+    char message[240];
+    snprintf(message, sizeof message, hide ? "%s is hidden. Settings, Photos and folders shows it again" : "%s is no longer hidden",
+             place->title);
+    hidden_set(place->location, hide);
+    if (hide) go_back();
+    apply_hidden_folders(hide ? current() : &g.stack[g.depth - 1]);
+    show_toast(message);
+}
+
+static void toggle_slideshow_music(void) {
+    const Place *place = current();
+    Settings *prefs = settings();
+    char message[240];
+    if (is_slideshow_music(place)) {
+        prefs->slideshow_music_on = false;
+        snprintf(message, sizeof message, "Slideshows play without music");
+    } else {
+        char *key = folder_id(place->location);
+        const char *server = place->control_url ? place->control_url : "";
+        bool fits = strlen(key) < sizeof prefs->slideshow_music && strlen(server) < sizeof prefs->slideshow_music_server;
+        if (fits) {
+            prefs->slideshow_music_on = true;
+            snprintf(prefs->slideshow_music, sizeof prefs->slideshow_music, "%s", key);
+            snprintf(prefs->slideshow_music_server, sizeof prefs->slideshow_music_server, "%s", server);
+            snprintf(prefs->slideshow_music_name, sizeof prefs->slideshow_music_name, "%s", place->title);
+        }
+        free(key);
+        snprintf(message, sizeof message, fits ? "Photo slideshows now play the songs in %s" : "%s is too deep to use for slideshows",
+                 place->title);
+    }
+    settings_save();
+    show_toast(message);
+}
 
 static void activate_header_item(int item) {
     if (item == header_view_item()) {
         change_view(1);
+        return;
+    }
+    if (item > last_crumb_item()) {
+        HeaderAction actions[HEADER_ACTION_COUNT];
+        header_actions(current(), actions);
+        switch (actions[item - last_crumb_item() - 1]) {
+        case HEADER_EDIT: edit_current_source(); break;
+        case HEADER_HIDE: toggle_hidden_folder(); break;
+        default: toggle_slideshow_music(); break;
+        }
         return;
     }
     int target = item == 0 ? g.depth - 1 : first_crumb() + item - 1;
@@ -1374,13 +1514,16 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
     case K_DOWN:
     case K_LEFT:
     case K_RIGHT:
-        if (count && place->focus >= 0) {
+        if (!count && kp->key == K_UP) { /* an empty folder, or one that didn't open: only its top row is left */
+            place->focus = FOCUS_HEADER;
+            g.header_item = last_crumb_item() + 1;
+        } else if (count && place->focus >= 0) {
             move_in_grid(&place->focus, count, columns, kp->key == K_LEFT ? -1 : kp->key == K_RIGHT ? 1 : 0,
                          kp->key == K_UP ? -1 : kp->key == K_DOWN ? 1 : 0, &left_edge, &top_edge, &bottom_edge);
             if (top_edge) { /* up into the header, on the side the focus was on */
                 bool right_side = columns > 1 && place->focus % columns >= columns / 2;
                 place->focus = FOCUS_HEADER;
-                g.header_item = right_side ? header_view_item() : header_view_item() - 1;
+                g.header_item = right_side ? header_view_item() : last_crumb_item();
             }
         }
         break;
@@ -1444,14 +1587,7 @@ static float item_zoom(void) { return g.view == VIEW_LIST ? 1.012f : FOCUS_ZOOM;
 
 #define CRUMB_PAD 22.0f
 
-/* A crumb's pill: its text gets a little more room than measured, or rounding would cut it. */
-static float crumb_w(int depth) { return MIN(460.0f, text_width(FONT_BOLD, 26, g.stack[depth].title) + 2 * CRUMB_PAD + 8); }
-
-static float crumb_x(int depth) {
-    float x = GRID_X + 90;
-    for (int i = first_crumb(); i < depth; i++) x += crumb_w(i) + 10;
-    return x;
-}
+#define HEADER_BUTTON_GAP 12.0f
 
 /* The header's view button, left of the item count. */
 static void view_button_rect(const Place *place, float *x, float *w) {
@@ -1463,6 +1599,39 @@ static void view_button_rect(const Place *place, float *x, float *w) {
     }
     *w = text_width(FONT_BOLD, 24, VIEW_NAMES[g.view]) + 116;
     *x = UI_W - GRID_X - count_w - *w;
+}
+
+/* The folder's actions, left of the view button. Returns the left end of them all. */
+static float header_action_rects(const Place *place, const HeaderAction *actions, int count, float *x, float *w) {
+    float left, view_w;
+    view_button_rect(place, &left, &view_w);
+    for (int i = count - 1; i >= 0; i--) {
+        w[i] = text_width(FONT_BOLD, 24, header_action_label(place, actions[i])) + 92;
+        left -= w[i] + HEADER_BUTTON_GAP;
+        x[i] = left;
+    }
+    return left;
+}
+
+/* A crumb's pill as wide as its text wants: a little more than measured, or rounding would cut it. */
+static float crumb_natural_w(int depth) {
+    return MIN(460.0f, text_width(FONT_BOLD, 26, g.stack[depth].title) + 2 * CRUMB_PAD + 8);
+}
+
+/* Narrower when the path would run under the buttons at the right. */
+static float crumb_w(int depth) {
+    HeaderAction actions[HEADER_ACTION_COUNT];
+    float x[HEADER_ACTION_COUNT], w[HEADER_ACTION_COUNT], total = 0;
+    int crumbs = g.depth - first_crumb() + 1;
+    float room = header_action_rects(current(), actions, header_actions(current(), actions), x, w) - (GRID_X + 90) - 10 * crumbs;
+    for (int i = first_crumb(); i <= g.depth; i++) total += crumb_natural_w(i);
+    return total > room ? MIN(crumb_natural_w(depth), room / crumbs) : crumb_natural_w(depth);
+}
+
+static float crumb_x(int depth) {
+    float x = GRID_X + 90;
+    for (int i = first_crumb(); i < depth; i++) x += crumb_w(i) + 10;
+    return x;
 }
 
 BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choice) {
@@ -1533,6 +1702,12 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
         for (int depth = first_crumb(); depth < g.depth; depth++)
             if (x >= crumb_x(depth) && x <= crumb_x(depth) + crumb_w(depth)) item = depth - first_crumb() + 1;
         if (x >= view_x && x <= view_x + view_w) item = header_view_item();
+        HeaderAction actions[HEADER_ACTION_COUNT];
+        float action_x[HEADER_ACTION_COUNT], action_w[HEADER_ACTION_COUNT];
+        int action_count = header_actions(place, actions);
+        header_action_rects(place, actions, action_count, action_x, action_w);
+        for (int i = 0; i < action_count; i++)
+            if (x >= action_x[i] && x <= action_x[i] + action_w[i]) item = last_crumb_item() + 1 + i;
         if (item >= 0) {
             if (place->focus != FOCUS_HEADER || g.header_item != item) place->focus = FOCUS_HEADER, g.header_item = item, g.dirty = true;
             if (click) activate_header_item(item);
@@ -1913,7 +2088,8 @@ static void draw_theme_card(int index, float x, float y, float w, float zoom, bo
 static void file_detail(const Entry *entry, char *out, size_t size) {
     char duration[32] = "", bytes[32] = "";
     if (entry->kind == ENTRY_FOLDER) {
-        if (entry->child_count >= 0) snprintf(out, size, entry->child_count == 1 ? "1 item" : "%d items", entry->child_count);
+        if (entry->hidden) snprintf(out, size, "Hidden");
+        else if (entry->child_count >= 0) snprintf(out, size, entry->child_count == 1 ? "1 item" : "%d items", entry->child_count);
         else snprintf(out, size, "Folder");
         return;
     }
@@ -2039,7 +2215,7 @@ static void draw_home(void) {
                   g.theme_chooser ? "OK: use a theme    ·    Back: Settings" : settings_pages_hint());
     if (g.rail == RAIL_NETWORK && editable) {
         gfx_rrect(MAIN_X, UI_H - 66, 22, 22, 11, HEX(0xE5484DFF));
-        text_draw(FONT_SEMIBOLD, 23, MAIN_X + 36, UI_H - 70, COLOR_FAINT, "Red button: edit or remove a source you added");
+        text_draw(FONT_SEMIBOLD, 23, MAIN_X + 36, UI_H - 70, COLOR_FAINT, "Red button: edit or remove a source you added. Without one: open it, then Edit at the top");
     }
 }
 
@@ -2078,6 +2254,18 @@ static void draw_folder_header(const Place *place) {
     text_draw(FONT_BOLD, 24, view_x + 64, 77, ink, VIEW_NAMES[g.view]);
     /* the Green button's dot: it switches views from anywhere in a folder */
     gfx_rrect(view_x + view_w - 34, 86, 12, 12, 6, COLOR_ONLINE);
+    HeaderAction actions[HEADER_ACTION_COUNT];
+    float action_x[HEADER_ACTION_COUNT], action_w[HEADER_ACTION_COUNT];
+    int action_count = header_actions(place, actions);
+    header_action_rects(place, actions, action_count, action_x, action_w);
+    for (int i = 0; i < action_count; i++) {
+        bool action_focused = header && g.header_item == last_crumb_item() + 1 + i;
+        Color action_ink = action_focused ? COLOR_ON_FOCUS : COLOR_TEXT;
+        if (action_focused) gfx_shadow(action_x[i], 70, action_w[i], 60, 30, 24, HEX(0x00000070));
+        gfx_rrect(action_x[i], 62, action_w[i], 60, 30, action_focused ? COLOR_FOCUS : HEX(0xFFFFFF26));
+        icon_draw(header_action_icon(place, actions[i]), action_x[i] + 38, 92, 26, action_ink);
+        text_draw(FONT_BOLD, 24, action_x[i] + 64, 77, action_ink, header_action_label(place, actions[i]));
+    }
 }
 
 static void draw_list_row(const Entry *entry, float x, float y, float zoom, bool focused) {
@@ -2138,7 +2326,10 @@ static void draw_folder(void) {
             float x = GRID_X + (i % columns) * (item_w() + grid_gap());
             float y = GRID_TOP + (i / columns) * stride - place->scroll_y.value;
             if (y > UI_H) continue;
+            bool dimmed = place->entries.items[i].hidden && !focused;
+            if (dimmed) gfx_alpha(0.45f);
             draw_folder_item(&place->entries.items[i], x, y, place->zoom[i % MAX_ITEMS].value, focused);
+            if (dimmed) gfx_alpha(1);
         }
     gfx_clip(0, 0, 0, 0);
 }
@@ -2182,5 +2373,6 @@ void browser_shutdown(void) {
     free(g.drives_path);
     free(g.prefs_path);
     settings_close();
+    hidden_close();
     drop_pending_play();
 }

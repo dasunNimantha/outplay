@@ -155,21 +155,27 @@ static void test_settings(void) {
     snprintf(s->subtitle_language, sizeof s->subtitle_language, "spa");
     snprintf(s->audio_language, sizeof s->audio_language, "jpn");
     snprintf(s->theme, sizeof s->theme, "dusk");
+    CHECK(s->slideshow_s == 5 && !s->slideshow_music_on && !s->slideshow_music[0] && !s->show_hidden_folders);
+    s->slideshow_s = 30, s->slideshow_music_on = true, s->show_hidden_folders = true;
+    snprintf(s->slideshow_music, sizeof s->slideshow_music, "smb://ab/Music");
+    snprintf(s->slideshow_music_name, sizeof s->slideshow_music_name, "Music");
     settings_save();
     memset(s, 0, sizeof *s);
     settings_load(path);
     CHECK(s->subtitle_colour == 1 && fabsf(s->subtitle_scale - 1.3f) < 0.001f && s->subtitle_background == SUBTITLE_BOX);
     CHECK(s->seek_step_s == 10 && !s->up_next && strcmp(s->subtitle_language, "spa") == 0 && strcmp(s->audio_language, "jpn") == 0);
+    CHECK(s->slideshow_s == 30 && s->slideshow_music_on && strcmp(s->slideshow_music, "smb://ab/Music") == 0 && s->show_hidden_folders);
     CHECK(strcmp(s->theme, "dusk") == 0 && strcmp(settings_colour_name(1), "Yellow") == 0);
     /* values from a hand-edited or older file: out of range or unknown fall back */
     FILE *file = fopen(path, "w");
     fputs("{\"subtitle_colour\":99,\"subtitle_scale\":9,\"subtitle_background\":-1,\"subtitle_language\":\"xx\","
-          "\"audio_language\":\"zzz\",\"seek_step_s\":7,\"view\":\"list\"}",
+          "\"audio_language\":\"zzz\",\"seek_step_s\":7,\"view\":\"list\",\"slideshow_s\":4,\"slideshow_music_on\":true}",
           file);
     fclose(file);
     settings_load(path);
     CHECK(s->subtitle_colour == 0 && s->subtitle_scale == SUBTITLE_SCALE_MAX && s->subtitle_background == SUBTITLE_OUTLINE);
     CHECK(!s->subtitle_language[0] && !s->audio_language[0] && s->seek_step_s == 30 && strcmp(s->view, "list") == 0);
+    CHECK(s->slideshow_s == 5 && !s->slideshow_music_on); /* on, but no folder chosen */
     unlink(path);
 }
 

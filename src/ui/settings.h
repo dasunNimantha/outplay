@@ -17,6 +17,12 @@ typedef struct {
     char audio_language[4];    /* ISO 639-2 code; "" the file's choice */
     int seek_step_s;           /* ←/→ while a film plays */
     bool up_next;              /* the next file in the folder plays after a countdown */
+    int slideshow_s;           /* how long a slideshow shows each photo */
+    /* The songs slideshows play: a folder key (library/hidden.h), or a DLNA folder's object id with its
+       server's control URL; the name it is shown by. "" none chosen; kept while music is off. */
+    bool slideshow_music_on;
+    char slideshow_music[1024], slideshow_music_server[256], slideshow_music_name[160];
+    bool show_hidden_folders;  /* listed dimmed instead of left out */
 } Settings;
 
 #define SUBTITLES_OFF PLAYER_SUBTITLES_FORCED_ONLY /* the player still shows forced lines */
@@ -45,3 +51,6 @@ int settings_language_index(const char *code);        /* -1 when not offered */
 int settings_seek_step_count(void);
 int settings_seek_step(int index);
 int settings_seek_step_index(int seconds);
+int settings_slideshow_time_count(void);
+int settings_slideshow_time(int index);
+int settings_slideshow_time_index(int seconds);

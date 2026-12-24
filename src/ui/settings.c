@@ -28,6 +28,7 @@ static const struct {
 };
 
 static const int SEEK_STEPS[] = {10, 30, 60};
+static const int SLIDESHOW_TIMES[] = {3, 5, 10, 30};
 
 static Settings g_settings;
 static bool g_ready; /* defaults or the file read */
@@ -39,6 +40,7 @@ static void set_defaults(Settings *s) {
     s->subtitle_background = SUBTITLE_OUTLINE;
     s->seek_step_s = 30;
     s->up_next = true;
+    s->slideshow_s = 5;
 }
 
 static void copy_string(const cJSON *root, const char *key, char *out, size_t size) {
@@ -77,6 +79,12 @@ void settings_load(const char *path) {
     s->seek_step_s = settings_seek_step(settings_seek_step_index((int)read_number(root, "seek_step_s", 30)));
     const cJSON *up_next = cJSON_GetObjectItemCaseSensitive(root, "up_next");
     if (cJSON_IsBool(up_next)) s->up_next = cJSON_IsTrue(up_next);
+    s->slideshow_s = settings_slideshow_time(settings_slideshow_time_index((int)read_number(root, "slideshow_s", 5)));
+    copy_string(root, "slideshow_music", s->slideshow_music, sizeof s->slideshow_music);
+    copy_string(root, "slideshow_music_server", s->slideshow_music_server, sizeof s->slideshow_music_server);
+    copy_string(root, "slideshow_music_name", s->slideshow_music_name, sizeof s->slideshow_music_name);
+    s->slideshow_music_on = s->slideshow_music[0] && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "slideshow_music_on"));
+    s->show_hidden_folders = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "show_hidden_folders"));
     cJSON_Delete(root);
 }
 
@@ -93,6 +101,14 @@ void settings_save(void) {
     cJSON_AddStringToObject(root, "audio_language", s->audio_language);
     cJSON_AddNumberToObject(root, "seek_step_s", s->seek_step_s);
     cJSON_AddBoolToObject(root, "up_next", s->up_next);
+    cJSON_AddNumberToObject(root, "slideshow_s", s->slideshow_s);
+    if (s->slideshow_music[0]) {
+        cJSON_AddBoolToObject(root, "slideshow_music_on", s->slideshow_music_on);
+        cJSON_AddStringToObject(root, "slideshow_music", s->slideshow_music);
+        cJSON_AddStringToObject(root, "slideshow_music_server", s->slideshow_music_server);
+        cJSON_AddStringToObject(root, "slideshow_music_name", s->slideshow_music_name);
+    }
+    cJSON_AddBoolToObject(root, "show_hidden_folders", s->show_hidden_folders);
     char *text = cJSON_PrintUnformatted(root);
     if (text) file_write_atomic(g_path, text, strlen(text));
     free(text);
@@ -138,4 +154,13 @@ int settings_seek_step_index(int seconds) {
     for (int i = 0; i < settings_seek_step_count(); i++)
         if (SEEK_STEPS[i] == seconds) return i;
     return 1; /* 30 s */
+}
+
+int settings_slideshow_time_count(void) { return (int)ARRAY_LEN(SLIDESHOW_TIMES); }
+int settings_slideshow_time(int index) { return SLIDESHOW_TIMES[CLAMP(index, 0, settings_slideshow_time_count() - 1)]; }
+
+int settings_slideshow_time_index(int seconds) {
+    for (int i = 0; i < settings_slideshow_time_count(); i++)
+        if (SLIDESHOW_TIMES[i] == seconds) return i;
+    return 1; /* 5 s */
 }

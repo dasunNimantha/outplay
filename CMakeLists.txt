@@ -28,8 +28,8 @@ if(OUTPLAY_WEBOS)
   add_executable(outplay
     src/main.c src/app.c src/platform_webos.c src/tv_settings_webos.c src/usb_access_webos.c src/root_exec_webos.c src/net_share_webos.c src/capabilities_webos.c
     src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
-    src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
-    src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_pages.c src/ui/subtitle_draw.c
+    src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
+    src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_pages.c src/ui/slideshow_music.c src/ui/subtitle_draw.c
     src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c src/player/pipeline.cpp
     third_party/cJSON.c)
   target_compile_definitions(outplay PRIVATE OUTPLAY_WEBOS=1)
@@ -62,8 +62,8 @@ else()
     add_executable(outplay-preview
       src/main.c src/app.c src/platform_desktop.c src/tv_settings_desktop.c src/usb_access_desktop.c src/net_share_desktop.c src/capabilities_desktop.c
       src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
-      src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
-      src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_pages.c src/ui/subtitle_draw.c
+      src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
+      src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_pages.c src/ui/slideshow_music.c src/ui/subtitle_draw.c
       src/player/subtitles.c src/player/spectrum.c src/player/video_frames.c tools/preview/preview_player.c
       third_party/cJSON.c)
     target_include_directories(outplay-preview PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
@@ -87,6 +87,14 @@ else()
     add_executable(outplay-vdec src/vdec/outplay_vdec.c src/player/video_frames.c)
     target_link_libraries(outplay-vdec PRIVATE PkgConfig::HARNESS pthread)
     add_dependencies(player_harness outplay-vdec)
+    # A slideshow's music through the real player
+    add_executable(slideshow_music_tests tests/slideshow_music_tests.c tests/fake_pipeline.c src/ui/slideshow_music.c src/ui/settings.c
+      src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
+      src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/vfs.c src/library/sources.c src/library/media_open.c
+      src/core/util.c src/core/url.c src/core/xml.c src/core/http.c src/core/resume.c third_party/cJSON.c)
+    target_include_directories(slideshow_music_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
+    target_link_libraries(slideshow_music_tests PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
+      ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
     # Photos through the real loader: HEIC (tiled, rotated), AVIF (needs libswscale: the preview's packages)
     if(PREVIEW_FOUND)
     add_executable(picture_tests tests/picture_tests.c tests/stb_image_impl.c src/library/picture.c src/library/media_open.c src/library/vfs.c
@@ -104,11 +112,14 @@ else()
   add_test(NAME player_tests COMMAND player_tests)
   # The tests cover upnp.c's parsers; http_fetch (FFmpeg's HTTP) is stubbed out.
   add_executable(library_tests tests/library_tests.c tests/http_stub.c src/core/util.c src/core/url.c src/core/xml.c
-    src/core/resume.c src/library/entries.c src/library/local.c src/library/upnp.c src/library/sources.c src/library/lyrics.c
+    src/core/resume.c src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/sources.c src/library/lyrics.c
     src/library/vfs.c third_party/cJSON.c)
   target_include_directories(library_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
   target_link_libraries(library_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m)
   add_test(NAME library_tests COMMAND library_tests)
+  if(TARGET slideshow_music_tests)
+    add_test(NAME slideshow_music_tests COMMAND slideshow_music_tests)
+  endif()
   if(TARGET picture_tests)
     add_test(NAME picture_tests COMMAND picture_tests ${CMAKE_SOURCE_DIR}/tests/pictures)
   endif()

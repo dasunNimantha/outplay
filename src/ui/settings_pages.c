@@ -24,13 +24,16 @@ typedef enum {
     ROW_AUDIO_LANGUAGE,
     ROW_SEEK_STEP,
     ROW_UP_NEXT,
+    ROW_SLIDESHOW_TIME,
+    ROW_SLIDESHOW_MUSIC,
+    ROW_HIDDEN_FOLDERS,
     ROW_VERSION,
     ROW_DECODING,
     ROW_LICENCE,
     ROW_SOURCE,
 } SettingsRow;
 
-typedef enum { PAGE_APPEARANCE, PAGE_SUBTITLES, PAGE_PLAYBACK, PAGE_ABOUT, PAGE_COUNT } Page;
+typedef enum { PAGE_APPEARANCE, PAGE_SUBTITLES, PAGE_PLAYBACK, PAGE_PHOTOS, PAGE_ABOUT, PAGE_COUNT } Page;
 
 #define MAX_PAGE_ROWS 4
 
@@ -43,6 +46,7 @@ static const struct {
     [PAGE_APPEARANCE] = {"Appearance", false, {0}, 0}, /* the theme cards, which the browser shows */
     [PAGE_SUBTITLES] = {"Subtitles", true, {ROW_SUBTITLE_COLOUR, ROW_SUBTITLE_SIZE, ROW_SUBTITLE_BACKGROUND, ROW_SUBTITLE_LANGUAGE}, 4},
     [PAGE_PLAYBACK] = {"Playback", false, {ROW_AUDIO_LANGUAGE, ROW_SEEK_STEP, ROW_UP_NEXT}, 3},
+    [PAGE_PHOTOS] = {"Photos and folders", false, {ROW_SLIDESHOW_TIME, ROW_SLIDESHOW_MUSIC, ROW_HIDDEN_FOLDERS}, 3},
     [PAGE_ABOUT] = {"About", false, {ROW_VERSION, ROW_DECODING, ROW_LICENCE, ROW_SOURCE}, 4},
 };
 
@@ -116,8 +120,10 @@ static void read_about(void) {
 /* ---- rows */
 
 /* ←/→ change it in place; About's rows only say. */
-static bool row_adjustable(SettingsRow row) { return row < ROW_VERSION; }
-
+static bool row_adjustable(SettingsRow row) {
+    if (row == ROW_SLIDESHOW_MUSIC) return settings()->slideshow_music[0]; /* on or off, once a folder is chosen */
+    return row < ROW_VERSION;
+}
 
 static void row_text(SettingsRow row, const char **title, char *value, size_t size) {
     const Settings *v = settings();
@@ -136,6 +142,13 @@ static void row_text(SettingsRow row, const char **title, char *value, size_t si
     case ROW_UP_NEXT:
         *title = "Up Next", snprintf(value, size, "%s", v->up_next ? "Next episode after 10 s" : "Stop at the end");
         break;
+    case ROW_SLIDESHOW_TIME: *title = "Slideshow: time per photo", snprintf(value, size, "%d seconds", v->slideshow_s); break;
+    case ROW_SLIDESHOW_MUSIC:
+        *title = "Slideshow music";
+        if (!v->slideshow_music[0]) snprintf(value, size, "Open a folder of songs to choose it");
+        else snprintf(value, size, "%s", v->slideshow_music_on ? v->slideshow_music_name : "Off");
+        break;
+    case ROW_HIDDEN_FOLDERS: *title = "Hidden folders", snprintf(value, size, "%s", v->show_hidden_folders ? "Shown dimmed" : "Not shown"); break;
     case ROW_VERSION: *title = "Version", snprintf(value, size, "Outplay %s", s.version); break;
     case ROW_DECODING: *title = "10-bit H.264", snprintf(value, size, "%s", s.decoding); break;
     case ROW_LICENCE: *title = "Licence", snprintf(value, size, "GPLv3 · FFmpeg, libsmb2, libnfs (LGPL), dav1d (BSD)"); break;
@@ -179,6 +192,11 @@ static void adjust(SettingsRow row, int step) {
         v->seek_step_s = settings_seek_step(wrap(settings_seek_step_index(v->seek_step_s), step, settings_seek_step_count()));
         break;
     case ROW_UP_NEXT: v->up_next = !v->up_next; break;
+    case ROW_SLIDESHOW_TIME:
+        v->slideshow_s = settings_slideshow_time(wrap(settings_slideshow_time_index(v->slideshow_s), step, settings_slideshow_time_count()));
+        break;
+    case ROW_SLIDESHOW_MUSIC: v->slideshow_music_on = !v->slideshow_music_on; break;
+    case ROW_HIDDEN_FOLDERS: v->show_hidden_folders = !v->show_hidden_folders; break;
     default: return;
     }
     settings_save();
@@ -199,6 +217,9 @@ static void page_summary(Page page, char *out, size_t size) {
                  settings_background_name(v->subtitle_background));
         break;
     case PAGE_PLAYBACK: snprintf(out, size, "Skip %d s · Up Next %s", v->seek_step_s, v->up_next ? "on" : "off"); break;
+    case PAGE_PHOTOS:
+        snprintf(out, size, "%d s per photo · Music %s", v->slideshow_s, v->slideshow_music_on ? "on" : "off");
+        break;
     default: snprintf(out, size, "Outplay %s", s.version); break;
     }
 }

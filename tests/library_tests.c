@@ -10,6 +10,7 @@
 #include "../src/core/util.h"
 #include "../src/core/xml.h"
 #include "../src/library/entries.h"
+#include "../src/library/hidden.h"
 #include "../src/library/local.h"
 #include "../src/library/lyrics.h"
 #include "../src/library/sources.h"
@@ -33,6 +34,73 @@ static int failures;
             failures++;                                                                                        \
         }                                                                                                      \
     } while (0)
+
+static void test_folder_id(void) {
+    char *id = folder_id("/tmp/usb/sda/sda1/Films/Old");
+    CHECK_STR(id, "usb:/Films/Old"); /* the drive is sdb after the next plugging */
+    free(id);
+    id = folder_id("/tmp/usb/sda/sda1");
+    CHECK_STR(id, "usb:");
+    free(id);
+    id = folder_id("smb://ab12/"); /* a share's top folder needs its slash */
+    CHECK_STR(id, "smb://ab12/");
+    free(id);
+
+    char root[] = "/tmp/outplay-usb-XXXXXX";
+    CHECK(mkdtemp(root) != NULL);
+    char path[256], music[256];
+    const char *folders[] = {"/sda", "/sda/sda1", "/sdb", "/sdb/sdb1", "/sdb/sdb1/Music"};
+    for (int i = 0; i < 5; i++) {
+        snprintf(path, sizeof path, "%s%s", root, folders[i]);
+        CHECK(mkdir(path, 0755) == 0);
+    }
+    snprintf(music, sizeof music, "%s/sdb/sdb1/Music", root);
+    char *found = folder_from_id("usb:/Music", root); /* on the drive that has it */
+    CHECK_STR(found, music);
+    free(found);
+    CHECK(folder_from_id("usb:/Gone", root) == NULL);
+    found = folder_from_id("/tmp/net/x/Music", root);
+    CHECK_STR(found, "/tmp/net/x/Music");
+    free(found);
+    for (int i = 4; i >= 0; i--) snprintf(path, sizeof path, "%s%s", root, folders[i]), rmdir(path);
+    rmdir(root);
+}
+
+static void test_hidden_folders(void) {
+    char path[] = "/tmp/outplay-hidden-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    CHECK(write(fd, "not json", 8) == 8); /* a damaged file: nothing hidden */
+    close(fd);
+    hidden_open(path);
+    CHECK(hidden_count() == 0 && !hidden_has("/tmp/net/nas/Private"));
+    hidden_set("/tmp/net/nas/Private", true);
+    hidden_set("/tmp/net/nas/Private", true); /* once */
+    hidden_set("/tmp/usb/sda/sda1/System", true);
+    CHECK(hidden_count() == 2);
+    hidden_close();
+    hidden_open(path); /* kept */
+    CHECK(hidden_has("/tmp/net/nas/Private") && hidden_has("/tmp/usb/sdb/sdb1/System"));
+    CHECK(!hidden_has("/tmp/net/nas/Private/Sub") && !hidden_has("/tmp/net/nas"));
+    hidden_set("/tmp/net/nas/Private", false);
+    CHECK(hidden_count() == 1 && !hidden_has("/tmp/net/nas/Private"));
+    hidden_close();
+    CHECK(!hidden_has("/tmp/usb/sdb/sdb1/System"));
+    unlink(path);
+}
+
+static void test_entry_list_remove(void) {
+    EntryList list = {0};
+    entry_list_add(&list, ENTRY_FOLDER, "a", "/a");
+    entry_list_add(&list, ENTRY_FOLDER, "b", "/b");
+    entry_list_add(&list, ENTRY_AUDIO, "c", "/c");
+    entry_list_remove(&list, 1);
+    CHECK(list.count == 2 && strcmp(list.items[1].name, "c") == 0);
+    entry_list_remove(&list, 1);
+    entry_list_remove(&list, 0);
+    CHECK(list.count == 0);
+    entry_list_free(&list);
+}
 
 static void test_xml(void) {
     const char *doc = "<?xml version=\"1.0\"?><a:root xmlns:a=\"x\"><item id=\"1&amp;2\">one &lt;b&gt;</item>"
@@ -436,6 +504,9 @@ static void test_lyrics(void) {
 
 int main(void) {
     test_lyrics();
+    test_folder_id();
+    test_hidden_folders();
+    test_entry_list_remove();
     test_xml();
     test_url_resolve();
     test_description();

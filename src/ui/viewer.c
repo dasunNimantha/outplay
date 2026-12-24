@@ -8,19 +8,25 @@
 #include "../core/util.h"
 #include "../library/entries.h"
 #include "../library/picture.h"
+#include "../tv_settings.h"
 #include "font.h"
 #include "gfx.h"
 #include "icons.h"
 #include "motion.h"
+#include "settings.h"
+#include "slideshow_music.h"
 #include "theme.h"
 
 #define TAG "viewer"
-#define SLIDESHOW_MS 5000
 #define INFO_VISIBLE_MS 3500
 #define FADE_SPEED 9.0f
 /* fit-width pages are drawn this tall at most (the GPU's texture limit is at least 4096) */
 #define MAX_PAGE_H 4096
 #define SCROLL_STEP 240.0f
+/* the key hints along the bottom */
+#define HINTS_Y (UI_H - 96.0f)
+#define CAP_H 44.0f
+#define ICON_CAP_W 44.0f
 
 /* ---- the loader: one thread per viewer, decoding photos or drawing pages off the UI thread */
 
@@ -144,6 +150,9 @@ static struct {
     int count, index;
     bool slideshow;
     int64_t shown_since_ms; /* when the current photo appeared (the slideshow counts from it) */
+    /* the Slideshow hint as last drawn, a button for the pointer (width 0: not on screen) */
+    float slideshow_hint_x, slideshow_hint_w;
+    bool slideshow_hint_hovered;
     /* PDF */
     char *title;
     int page_count; /* mirrors the loader's */
@@ -277,6 +286,8 @@ bool viewer_is_open(void) { return v.open; }
 
 void viewer_close(void) {
     if (!v.open) return;
+    slideshow_music_stop();
+    tv_keep_screen_on(false);
     for (int i = 0; i < SLOTS; i++) slot_clear(&v.slots[i]);
     if (v.loader) {
         pthread_mutex_lock(&v.loader->lock);
@@ -309,6 +320,17 @@ static void show(int index) {
 
 static void show_info(void) { v.info_until_ms = mono_ms() + INFO_VISIBLE_MS; }
 
+static int64_t slideshow_ms(void) { return settings()->slideshow_s * 1000LL; }
+
+static void set_slideshow(bool on) {
+    v.slideshow = on;
+    v.shown_since_ms = mono_ms();
+    tv_keep_screen_on(on);
+    if (on) slideshow_music_play(v.wake);
+    else slideshow_music_pause(), show_info();
+    v.dirty = true;
+}
+
 static float page_scroll_limit(void) {
     Slot *slot = slot_for(current_key());
     return slot && slot->ready ? MAX(0.0f, slot->h - UI_H + 80.0f) : 0;
@@ -322,16 +344,14 @@ bool viewer_key(const KeyPress *kp) {
         viewer_close();
         return false;
     }
-    bool slideshow_toggle = kp->key == K_PLAY || kp->key == K_PLAYPAUSE || kp->key == K_YELLOW;
-    if (!v.document && slideshow_toggle && !kp->repeat) {
-        v.slideshow = !v.slideshow || kp->key == K_PLAY;
-        v.shown_since_ms = mono_ms();
-        if (!v.slideshow) show_info();
+    /* Up and Down too: many remotes have neither Play nor coloured buttons */
+    bool slideshow_toggle = kp->key == K_PLAY || kp->key == K_PLAYPAUSE || kp->key == K_YELLOW || kp->key == K_UP || kp->key == K_DOWN;
+    if (!v.document && slideshow_toggle) {
+        if (!kp->repeat) set_slideshow(!v.slideshow || kp->key == K_PLAY);
         return true;
     }
     if (!v.document && (kp->key == K_PAUSE || kp->key == K_STOP)) {
-        v.slideshow = false;
-        show_info();
+        set_slideshow(false);
         return true;
     }
     switch (kp->key) {
@@ -372,8 +392,21 @@ bool viewer_key(const KeyPress *kp) {
 }
 
 void viewer_pointer(float x, float y, bool click) {
-    (void)y;
-    if (!v.open || !click) return;
+    if (!v.open) return;
+    if (!v.document) {
+        bool info = mono_ms() < v.info_until_ms;
+        v.slideshow_hint_hovered = info && v.slideshow_hint_w > 0 && x >= v.slideshow_hint_x &&
+                                   x <= v.slideshow_hint_x + v.slideshow_hint_w && y >= HINTS_Y - 18 && y <= HINTS_Y + CAP_H + 18;
+        if (v.slideshow_hint_hovered && click) {
+            set_slideshow(!v.slideshow);
+            return;
+        }
+        if (!click) { /* moving the pointer brings the hints up, as in the player */
+            show_info();
+            v.dirty = true;
+        }
+    }
+    if (!click) return;
     /* the left and right thirds turn back and forward; the middle shows the details */
     KeyPress kp = {.key = x < UI_W / 3.0f ? K_LEFT : x > UI_W * 2 / 3.0f ? K_RIGHT : K_OK};
     viewer_key(&kp);
@@ -428,9 +461,10 @@ int viewer_tick(void) {
         moving = true;
     }
     if (v.slideshow && shown && (shown->ready || shown->failed)) {
-        if (now - v.shown_since_ms >= SLIDESHOW_MS) show(v.index + 1);
+        if (now - v.shown_since_ms >= slideshow_ms()) show(v.index + 1);
         moving = true; /* the progress bar */
     }
+    slideshow_music_tick();
     if (v.info_until_ms && now > v.info_until_ms) v.info_until_ms = 0, v.dirty = true;
     if (moving) v.dirty = true;
     return moving ? 0 : (v.info_until_ms ? 100 : 500);
@@ -469,10 +503,9 @@ typedef struct {
     int icon_count; /* 0: the word */
     const char *word;
     const char *label;
+    bool slideshow_button; /* the pointer can click it */
 } Hint;
 
-#define CAP_H 44.0f
-#define ICON_CAP_W 44.0f
 
 static float hint_caps_w(const Hint *hint) {
     return hint->icon_count ? hint->icon_count * (ICON_CAP_W + 6) - 6 : text_width(FONT_BOLD, 22, hint->word) + 28;
@@ -481,12 +514,17 @@ static float hint_caps_w(const Hint *hint) {
 static void draw_hints(const Hint *hints, int count) {
     float total = 0;
     for (int i = 0; i < count; i++) total += hint_caps_w(&hints[i]) + 12 + text_width(FONT_SEMIBOLD, 24, hints[i].label) + (i ? 36 : 0);
-    float x = (UI_W - total) / 2, y = UI_H - 96;
+    float x = (UI_W - total) / 2, y = HINTS_Y;
     /* on a dark panel: the hints must read over a white page or a bright photo */
     gfx_shadow(x - 28, y - 18, total + 56, CAP_H + 36, 26, 30, HEX(0x00000060));
     gfx_rrect(x - 28, y - 18, total + 56, CAP_H + 36, 26, HEX(0x0B1024E8));
     for (int i = 0; i < count; i++) {
         const Hint *hint = &hints[i];
+        if (hint->slideshow_button) {
+            v.slideshow_hint_x = x - 10;
+            v.slideshow_hint_w = hint_caps_w(hint) + 12 + text_width(FONT_SEMIBOLD, 24, hint->label) + 24;
+            if (v.slideshow_hint_hovered) gfx_rrect(v.slideshow_hint_x, y - 8, v.slideshow_hint_w, CAP_H + 16, 18, COLOR_ACCENT);
+        }
         if (hint->icon_count) {
             for (int j = 0; j < hint->icon_count; j++) {
                 gfx_rrect(x, y, ICON_CAP_W, CAP_H, 12, HEX(0xFFFFFF26));
@@ -500,7 +538,8 @@ static void draw_hints(const Hint *hints, int count) {
             text_draw(FONT_BOLD, 22, x + 14, y + 10, COLOR_TEXT, hint->word);
             x += cap;
         }
-        text_draw(FONT_SEMIBOLD, 24, x + 12, y + 8, COLOR_DIM, hint->label);
+        Color ink = hint->slideshow_button && v.slideshow_hint_hovered ? COLOR_ON_ACCENT : COLOR_DIM;
+        text_draw(FONT_SEMIBOLD, 24, x + 12, y + 8, ink, hint->label);
         x += 12 + text_width(FONT_SEMIBOLD, 24, hint->label) + 36;
     }
 }
@@ -547,7 +586,7 @@ void viewer_draw(void) {
     }
     if (v.slideshow) {
         /* a thin bar along the bottom fills until the next photo */
-        float done = shown && shown->ready ? CLAMP((mono_ms() - v.shown_since_ms) / (float)SLIDESHOW_MS, 0, 1) : 0;
+        float done = shown && shown->ready ? CLAMP((mono_ms() - v.shown_since_ms) / (float)slideshow_ms(), 0, 1) : 0;
         gfx_rect(0, UI_H - 6, UI_W * done, 6, fade(COLOR_ACCENT, 0.9f));
     }
     if (info) {
@@ -561,9 +600,17 @@ void viewer_draw(void) {
         text_draw(FONT_SEMIBOLD, 26, 80, 108, COLOR_DIM, detail);
         const Hint hints[] = {{{ICON_BACK, ICON_FORWARD}, 2, NULL, "Previous / next"},
                               {{ICON_PLAY}, 0, "OK", "Hide details"},
-                              {{ICON_PLAY}, 1, NULL, v.slideshow ? "Stop slideshow" : "Slideshow"},
+                              {{ICON_UP, ICON_DOWN}, 2, NULL, v.slideshow ? "Stop slideshow" : "Slideshow", .slideshow_button = true},
                               {{ICON_PLAY}, 0, "Back", "Close"}};
         draw_hints(hints, 4);
     }
-    if (v.slideshow && info) draw_pill(UI_W - 80 - text_width(FONT_BOLD, 26, "Slideshow") - 48, 52, "Slideshow");
+    if (v.slideshow && info) {
+        draw_pill(UI_W - 80 - text_width(FONT_BOLD, 26, "Slideshow") - 48, 52, "Slideshow");
+        const char *song = slideshow_music_title();
+        if (song) {
+            float song_w = MIN(700.0f, text_width(FONT_SEMIBOLD, 24, song) + 4);
+            text_draw_fit(FONT_SEMIBOLD, 24, UI_W - 80 - song_w, 122, song_w, 2, COLOR_DIM, song);
+            icon_draw(ICON_MUSIC, UI_W - 80 - song_w - 26, 138, 24, COLOR_DIM);
+        }
+    }
 }
