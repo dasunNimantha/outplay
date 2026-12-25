@@ -9,8 +9,8 @@ Jellyfin, MiniDLNA), SMB shares and NFS exports.
   (Settings), and the TV's screen saver stays away while it runs.
 - **Slideshow music:** open a folder with music, on a drive, share or DLNA server, and choose
   "Slideshow music" at the top; its songs play behind the photos.
-- **Hidden folders:** "Hide" at the top of a folder takes it out of the lists. Settings can show hidden
-  folders dimmed, to bring them back.
+- **Hidden folders:** "Hide" at the top of a folder on a drive or share takes it out of the lists.
+  Settings can show hidden folders dimmed, to bring them back.
 - **Edit** at the top of a network source opens its form, without needing the Red button.
 - **Subtitles:** a forced track in another language than the sound no longer starts by itself, and
   subtitles that weren't picked by hand follow a change of sound. Changing subtitles works while
