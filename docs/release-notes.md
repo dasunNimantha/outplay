@@ -2,26 +2,28 @@ Outplay is a media player for LG webOS TVs (webOS 5 and later): films and series
 video decoding, music, photos and PDFs, from USB drives, the TV's storage, DLNA servers (Plex,
 Jellyfin, MiniDLNA), SMB shares and NFS exports.
 
-**New in 0.11.0:**
+**New in 0.12.0:**
+
+- **Choose slideshow music from Settings:** OK on "Slideshow music" (Settings, Photos and folders)
+  opens a chooser. Open a folder on a drive, share or DLNA server and pick "Use this folder" at the
+  top, or OK on a song in it. A panel beside the folders says what to do and has Cancel. Left/Right on
+  the setting turn the music on or off.
+- **Folders inside the chosen one count too:** an artist's folder plays all its albums. Hidden folders
+  are left out.
+- A slideshow says when the chosen folder has no songs, instead of staying silent.
+
+**New in 0.11.0**, released the same day:
 
 - **Slideshow:** Up or Down starts and stops it in the photo viewer, and so does a click on the
-  on-screen hint, for remotes without Play or coloured buttons. Each photo shows for 3, 5, 10 or 30 s
-  (Settings), and the TV's screen saver stays away while it runs.
-- **Slideshow music:** open a folder with music, on a drive, share or DLNA server, and choose
-  "Slideshow music" at the top; its songs play behind the photos.
+  on-screen hint. Each photo shows for 3, 5, 10 or 30 s, music can play behind them, and the TV's
+  screen saver stays away.
 - **Hidden folders:** "Hide" at the top of a folder on a drive or share takes it out of the lists.
   Settings can show hidden folders dimmed, to bring them back.
 - **Edit** at the top of a network source opens its form, without needing the Red button.
-- **Subtitles:** a forced track in another language than the sound no longer starts by itself, and
-  subtitles that weren't picked by hand follow a change of sound. Changing subtitles works while
-  paused, and UTF-16 subtitle files are read. A film played before keeps the subtitles saved with it
-  until others are picked.
-- **Pick up where you left off:** a film on a share chosen right after Outplay starts plays once the
-  share has connected.
-- **Fixes:** a crash when the sound changes channels or rate part-way; photos missing beside a video
-  of the same name; the wrong song starting in folders of more than 1000; shares that stayed
-  disconnected after the server dropped them; damaged files that hung; long film titles running under
-  the key hints; and less work for the TV while paused and in slideshows.
+- **Subtitles** start in the language of the sound and follow a change of it, can be changed while
+  paused, and are read from UTF-16 files.
+- A film on a share chosen right after Outplay starts plays once the share has connected, and fixes
+  for a crash, missing photos, dropped shares and damaged files.
 
 **Install** `com.dasun.outplay_<version>_arm.ipk` (below):
 
