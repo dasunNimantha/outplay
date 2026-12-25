@@ -1437,7 +1437,16 @@ static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     return BROWSER_NOTHING;
 }
 
-static int view_columns(void) { return g.view == VIEW_LIST ? 1 : g.view == VIEW_COMPACT ? 6 : 4; }
+/* Beside the panel of the music chooser there is room for fewer. */
+static int view_columns(void) {
+    if (g.view == VIEW_LIST) return 1;
+    if (g.choosing_music) return g.view == VIEW_COMPACT ? 4 : 3;
+    return g.view == VIEW_COMPACT ? 6 : 4;
+}
+/* Where a folder's header and items start. */
+static float grid_left(void) { return g.choosing_music ? MAIN_X : GRID_X; }
+/* The chooser's Cancel button has the focus, on the sources or in a folder. */
+static bool cancel_focused(void) { return g.choosing_music && g.zone == ZONE_RAIL; }
 
 static void change_view(int step);
 
@@ -1615,6 +1624,13 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
         change_view(1);
         return BROWSER_NOTHING;
     }
+    if (cancel_focused()) {
+        if (kp->key == K_OK && !kp->repeat) close_music_chooser();
+        else if (kp->key == K_BACK && !kp->repeat) g.zone = ZONE_CARDS, go_back();
+        else if (kp->key == K_RIGHT) g.zone = ZONE_CARDS;
+        else if (kp->key == K_EXIT) return BROWSER_QUIT;
+        return BROWSER_NOTHING;
+    }
     if (place->focus == FOCUS_HEADER) {
         int last = header_view_item();
         g.header_item = CLAMP(g.header_item, 0, last);
@@ -1622,7 +1638,10 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
         case K_OK:
             if (!kp->repeat) activate_header_item(g.header_item);
             return BROWSER_NOTHING;
-        case K_LEFT: g.header_item = MAX(0, g.header_item - 1); return BROWSER_NOTHING;
+        case K_LEFT:
+            if (g.header_item == 0 && g.choosing_music) g.zone = ZONE_RAIL;
+            g.header_item = MAX(0, g.header_item - 1);
+            return BROWSER_NOTHING;
         case K_RIGHT: g.header_item = MIN(last, g.header_item + 1); return BROWSER_NOTHING;
         case K_DOWN:
             if (count) place->focus = 0;
@@ -1636,12 +1655,15 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
     case K_DOWN:
     case K_LEFT:
     case K_RIGHT:
-        if (!count && kp->key == K_UP) { /* an empty folder, or one that didn't open: only its top row is left */
+        if (!count && kp->key == K_LEFT && g.choosing_music) {
+            g.zone = ZONE_RAIL;
+        } else if (!count && kp->key == K_UP) { /* an empty folder, or one that didn't open: only its top row is left */
             place->focus = FOCUS_HEADER;
             g.header_item = last_crumb_item() + 1;
         } else if (count && place->focus >= 0) {
             move_in_grid(&place->focus, count, columns, kp->key == K_LEFT ? -1 : kp->key == K_RIGHT ? 1 : 0,
                          kp->key == K_UP ? -1 : kp->key == K_DOWN ? 1 : 0, &left_edge, &top_edge, &bottom_edge);
+            if (left_edge && g.choosing_music) g.zone = ZONE_RAIL;
             if (top_edge) { /* up into the header, on the side the focus was on */
                 bool right_side = columns > 1 && place->focus % columns >= columns / 2;
                 place->focus = FOCUS_HEADER;
@@ -1697,7 +1719,7 @@ static float recent_section_y(int card_count) {
 static float recent_top(int card_count) { return recent_section_y(card_count) + (card_count ? 56 : 0); }
 
 static float grid_gap(void) { return g.view == VIEW_LIST ? 12.0f : g.view == VIEW_COMPACT ? 22.0f : 30.0f; }
-static float item_w(void) { return (UI_W - 2 * GRID_X - (view_columns() - 1) * grid_gap()) / view_columns(); }
+static float item_w(void) { return (UI_W - grid_left() - GRID_X - (view_columns() - 1) * grid_gap()) / view_columns(); }
 static float item_pad(void) { return g.view == VIEW_COMPACT ? 10.0f : ITEM_PAD; }
 #define LIST_FRAME_W 144.0f
 static float item_frame_h(void) { return g.view == VIEW_LIST ? LIST_FRAME_W * 9 / 16 : (item_w() - 2 * item_pad()) * 9 / 16; }
@@ -1746,13 +1768,13 @@ static float crumb_w(int depth) {
     HeaderAction actions[HEADER_ACTION_COUNT];
     float x[HEADER_ACTION_COUNT], w[HEADER_ACTION_COUNT], total = 0;
     int crumbs = g.depth - first_crumb() + 1;
-    float room = header_action_rects(current(), actions, header_actions(current(), actions), x, w) - (GRID_X + 90) - 10 * crumbs;
+    float room = header_action_rects(current(), actions, header_actions(current(), actions), x, w) - (grid_left() + 90) - 10 * crumbs;
     for (int i = first_crumb(); i <= g.depth; i++) total += crumb_natural_w(i);
     return total > room ? MIN(crumb_natural_w(depth), room / crumbs) : crumb_natural_w(depth);
 }
 
 static float crumb_x(int depth) {
-    float x = GRID_X + 90;
+    float x = grid_left() + 90;
     for (int i = first_crumb(); i < depth; i++) x += crumb_w(i) + 10;
     return x;
 }
@@ -1762,13 +1784,13 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
         form_action(source_form_pointer(x, y, click));
         return BROWSER_NOTHING;
     }
+    if (x < RAIL_W && g.choosing_music) {
+        bool on_cancel = x >= PANEL_X && x <= PANEL_X + CANCEL_W && y >= CANCEL_Y && y <= CANCEL_Y + CANCEL_H;
+        if (on_cancel && g.zone != ZONE_RAIL) g.zone = ZONE_RAIL, g.dirty = true;
+        if (on_cancel && click) close_music_chooser();
+        return BROWSER_NOTHING;
+    }
     if (g.depth == 0) {
-        if (x < RAIL_W && g.choosing_music) {
-            bool on_cancel = x >= PANEL_X && x <= PANEL_X + CANCEL_W && y >= CANCEL_Y && y <= CANCEL_Y + CANCEL_H;
-            if (on_cancel && g.zone != ZONE_RAIL) g.zone = ZONE_RAIL, g.dirty = true;
-            if (on_cancel && click) close_music_chooser();
-            return BROWSER_NOTHING;
-        }
         if (x < RAIL_W) {
             int hovered = -1;
             for (int i = 0; i < RAIL_COUNT; i++) {
@@ -1826,7 +1848,7 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
         float view_x, view_w;
         view_button_rect(place, &view_x, &view_w);
         int item = -1;
-        if (x >= GRID_X && x <= GRID_X + 72) item = 0;
+        if (x >= grid_left() && x <= grid_left() + 72) item = 0;
         for (int depth = first_crumb(); depth < g.depth; depth++)
             if (x >= crumb_x(depth) && x <= crumb_x(depth) + crumb_w(depth)) item = depth - first_crumb() + 1;
         if (x >= view_x && x <= view_x + view_w) item = header_view_item();
@@ -1837,16 +1859,18 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
         for (int i = 0; i < action_count; i++)
             if (x >= action_x[i] && x <= action_x[i] + action_w[i]) item = last_crumb_item() + 1 + i;
         if (item >= 0) {
+            if (cancel_focused()) g.zone = ZONE_CARDS, g.dirty = true;
             if (place->focus != FOCUS_HEADER || g.header_item != item) place->focus = FOCUS_HEADER, g.header_item = item, g.dirty = true;
             if (click) activate_header_item(item);
         }
         return BROWSER_NOTHING;
     }
     if (y < GRID_TOP - 20) return BROWSER_NOTHING;
-    int column = (int)((x - GRID_X) / (item_w() + grid_gap()));
+    int column = (int)((x - grid_left()) / (item_w() + grid_gap()));
     int row = (int)((y - GRID_TOP + place->scroll_y.value) / (item_h() + grid_gap()));
     int index = row * view_columns() + column;
-    if (x < GRID_X || column >= view_columns() || index < 0 || index >= place->entries.count) return BROWSER_NOTHING;
+    if (x < grid_left() || column >= view_columns() || index < 0 || index >= place->entries.count) return BROWSER_NOTHING;
+    if (cancel_focused()) g.zone = ZONE_CARDS, g.dirty = true;
     if (index != place->focus) place->focus = index, g.dirty = true;
     return click ? open_entry(&place->entries, index, choice) : BROWSER_NOTHING;
 }
@@ -1899,7 +1923,7 @@ static bool animate(float dt) {
         float stride = item_h() + grid_gap();
         int columns = view_columns(), row = MAX(0, place->focus) / columns;
         float scroll = place->scroll_y.target;
-        float visible = UI_H - GRID_TOP - (g.choosing_music ? 124 : 40); /* clear of the chooser's bar */
+        float visible = UI_H - GRID_TOP - 40;
         if ((row + 1) * stride - scroll > visible) scroll = (row + 1) * stride - visible;
         if (row * stride < scroll) scroll = row * stride;
         motion_to(&place->scroll_y, MAX(0, scroll));
@@ -1908,7 +1932,7 @@ static bool animate(float dt) {
         int first = MAX(0, (row - visible_rows) * columns), last = MIN(place->entries.count, (row + visible_rows) * columns);
         for (int i = first; i < last; i++) {
             Motion *zoom = &place->zoom[i % MAX_ITEMS];
-            motion_to(zoom, i == place->focus ? item_zoom() : 1);
+            motion_to(zoom, i == place->focus && !cancel_focused() ? item_zoom() : 1);
             moving |= motion_step(zoom, dt, MOTION_SNAPPY);
         }
         if (place->loading) {
@@ -2286,30 +2310,23 @@ static void draw_recent_item(const Entry *entry, float x, float y, float w, floa
     card_end();
 }
 
+static const char *music_chooser_advice(void) {
+    HeaderAction actions[HEADER_ACTION_COUNT];
+    if (g.depth > 0 && has_songs(current())) return "Choose \"Use this folder\" at the top to play these songs.";
+    if (g.depth > 0 && header_actions(current(), actions)) return "Open a folder, or choose \"Use this folder\" for all the music in it.";
+    return "Open the folder with your songs, then choose \"Use this folder\" at the top.";
+}
+
 static void draw_music_chooser_panel(void) {
     gfx_rect(0, 0, RAIL_W + 20, UI_H, with_alpha(g_theme->rail_shade, 0.85f));
     gfx_rrect(PANEL_X, 150, 96, 96, 28, COLOR_ACCENT);
     icon_draw(ICON_MUSIC, PANEL_X + 48, 198, 48, COLOR_ON_ACCENT);
     text_draw(FONT_DISPLAY, 38, PANEL_X, 276, COLOR_TEXT, "Slideshow music");
-    text_draw_wrapped(FONT_SEMIBOLD, 26, PANEL_X, 340, PANEL_W, 5, 8, 0, COLOR_DIM,
-                      "Open the folder with your songs, then choose \"Use this folder\" at the top.");
-    bool focused = g.zone == ZONE_RAIL;
+    text_draw_wrapped(FONT_SEMIBOLD, 26, PANEL_X, 340, PANEL_W, 5, 8, 0, COLOR_DIM, music_chooser_advice());
+    bool focused = cancel_focused();
     gfx_rrect(PANEL_X, CANCEL_Y, CANCEL_W, CANCEL_H, CANCEL_H / 2, focused ? COLOR_FOCUS : HEX(0xFFFFFF26));
     float label_w = text_width(FONT_BOLD, 28, "Cancel");
     text_draw(FONT_BOLD, 28, PANEL_X + (CANCEL_W - label_w) / 2, CANCEL_Y + 17, focused ? COLOR_ON_FOCUS : COLOR_TEXT, "Cancel");
-}
-
-/* Kept over the folders on the way, whose "Use this folder" could be overlooked. */
-static void draw_music_chooser_bar(void) {
-    const char *text = has_songs(current()) ? "Choosing slideshow music: \"Use this folder\" plays these songs"
-                       : g.depth > 1 && current()->entries.count
-                           ? "Choosing slideshow music: open a folder, or \"Use this folder\" for all the music in it"
-                           : "Choosing slideshow music: open a folder with songs";
-    float text_w = text_width(FONT_BOLD, 26, text), w = text_w + 120, x = (UI_W - w) / 2, y = UI_H - 104;
-    gfx_shadow(x, y + 8, w, 68, 34, 30, HEX(0x00000080));
-    gfx_rrect(x, y, w, 68, 34, COLOR_ACCENT);
-    icon_draw(ICON_MUSIC, x + 44, y + 34, 28, COLOR_ON_ACCENT);
-    text_draw(FONT_BOLD, 26, x + 76, y + 17, COLOR_ON_ACCENT, text);
 }
 
 static void draw_home(void) {
@@ -2375,13 +2392,13 @@ static void draw_home(void) {
 }
 
 static void draw_folder_header(const Place *place) {
-    bool header = place->focus == FOCUS_HEADER;
+    bool header = place->focus == FOCUS_HEADER && !cancel_focused();
     /* the round back button, then the path as pills; the one with focus is white (as everywhere),
        the current folder's is lighter than the folders above it */
     bool back_focused = header && g.header_item == 0;
-    if (back_focused) gfx_shadow(GRID_X, 64, 72, 72, 36, 24, HEX(0x00000070));
-    gfx_rrect(GRID_X, 56, 72, 72, 36, back_focused ? COLOR_FOCUS : HEX(0xFFFFFF1F));
-    icon_draw(ICON_BACK, GRID_X + 34, 92, 30, back_focused ? COLOR_ON_FOCUS : COLOR_TEXT);
+    if (back_focused) gfx_shadow(grid_left(), 64, 72, 72, 36, 24, HEX(0x00000070));
+    gfx_rrect(grid_left(), 56, 72, 72, 36, back_focused ? COLOR_FOCUS : HEX(0xFFFFFF1F));
+    icon_draw(ICON_BACK, grid_left() + 34, 92, 30, back_focused ? COLOR_ON_FOCUS : COLOR_TEXT);
     for (int depth = first_crumb(); depth <= g.depth; depth++) {
         bool current_folder = depth == g.depth;
         bool focused = header && !current_folder && g.header_item == depth - first_crumb() + 1;
@@ -2457,14 +2474,15 @@ static void draw_folder_item(const Entry *entry, float x, float y, float zoom, b
 
 static void draw_folder(void) {
     Place *place = current();
+    if (g.choosing_music) draw_music_chooser_panel();
     draw_folder_header(place);
     if (!place->entries.count) {
         if (place->loading) {
-            spinner_draw(GRID_X + 24, GRID_TOP + 40, 18, g.spinner_phase, COLOR_DIM);
-            text_draw(FONT_DISPLAY_SEMI, 34, GRID_X + 64, GRID_TOP + 18, COLOR_DIM, "Loading…");
+            spinner_draw(grid_left() + 24, GRID_TOP + 40, 18, g.spinner_phase, COLOR_DIM);
+            text_draw(FONT_DISPLAY_SEMI, 34, grid_left() + 64, GRID_TOP + 18, COLOR_DIM, "Loading…");
         } else {
-            icon_draw(place->error[0] ? ICON_WARNING : ICON_FOLDER, GRID_X + 40, GRID_TOP + 48, 72, COLOR_FAINT);
-            text_draw_wrapped(FONT_DISPLAY_SEMI, 34, GRID_X + 104, GRID_TOP + 12, UI_W - 2 * GRID_X - 104, 3, 6, 0, COLOR_DIM,
+            icon_draw(place->error[0] ? ICON_WARNING : ICON_FOLDER, grid_left() + 40, GRID_TOP + 48, 72, COLOR_FAINT);
+            text_draw_wrapped(FONT_DISPLAY_SEMI, 34, grid_left() + 104, GRID_TOP + 12, UI_W - grid_left() - GRID_X - 104, 3, 6, 0, COLOR_DIM,
                               place->error[0] ? place->error : "Nothing to play here");
         }
         return;
@@ -2476,9 +2494,9 @@ static void draw_folder(void) {
     int last = MIN(place->entries.count, first + rows_on_screen * columns);
     for (int pass = 0; pass < 2; pass++)
         for (int i = first; i < last; i++) {
-            bool focused = i == place->focus;
+            bool focused = i == place->focus && !cancel_focused();
             if (focused != (pass == 1)) continue;
-            float x = GRID_X + (i % columns) * (item_w() + grid_gap());
+            float x = grid_left() + (i % columns) * (item_w() + grid_gap());
             float y = GRID_TOP + (i / columns) * stride - place->scroll_y.value;
             if (y > UI_H) continue;
             bool dimmed = place->entries.items[i].hidden && !focused;
@@ -2491,10 +2509,8 @@ static void draw_folder(void) {
 
 static void draw_toast(void) {
     if (!g.toast_until_ms) return;
-    /* above the chooser's bar */
-    float raise = g.choosing_music && g.depth > 0 ? 84 : 0;
     float w = text_width(FONT_BOLD, 28, g.toast) + 80;
-    float x = (UI_W - w) / 2, y = UI_H - 150 - raise;
+    float x = (UI_W - w) / 2, y = UI_H - 150;
     gfx_shadow(x, y + 10, w, 80, 40, 30, HEX(0x00000090));
     gfx_rrect(x, y, w, 80, 40, COLOR_FOCUS);
     text_draw(FONT_BOLD, 28, x + 40, y + 22, COLOR_ON_FOCUS, g.toast);
@@ -2505,7 +2521,6 @@ void browser_draw(void) {
     draw_background();
     if (g.depth == 0) draw_home();
     else draw_folder();
-    if (g.depth > 0 && g.choosing_music) draw_music_chooser_bar();
     source_form_draw();
     draw_toast();
 }

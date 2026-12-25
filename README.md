@@ -112,8 +112,8 @@ Outplay looks like webOS's Home Hub, so it feels built into the TV.
     plays the next episode.
   - **Photos and folders:** how long a slideshow shows each photo (3, 5, 10 or 30 s), its music, and
     whether hidden folders are left out or listed dimmed. OK on the music opens a chooser: the
-    sources with a panel saying what to do in the rail's place, then folders with "Use this folder" at
-    the top (OK on a song does the same). Left/Right turn the music on or off.
+    sources, then folders with "Use this folder" at the top (OK on a song does the same), beside a
+    panel saying what to do, with Cancel. Left/Right turn the music on or off.
   - **About:** the version, whether 10-bit H.264 is decoded by the 64-bit helper, and licences.
   - A track chosen for a file (and remembered with its resume point) wins over the preferred
     languages.
