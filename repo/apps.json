@@ -13,18 +13,18 @@
       "shortDescription": "Native media player for USB drives, SMB and NFS shares and DLNA servers",
       "manifest": {
         "id": "com.dasun.outplay",
-        "version": "0.11.0",
+        "version": "0.12.0",
         "type": "native",
         "title": "Outplay",
         "appDescription": "Media player for USB drives, SMB and NFS shares and DLNA servers",
         "iconUri": "https://raw.githubusercontent.com/dasunNimantha/outplay/main/webos/repo/icon160.png",
         "sourceUrl": "https://github.com/dasunNimantha/outplay",
         "rootRequired": false,
-        "ipkUrl": "https://github.com/dasunNimantha/outplay/releases/download/v0.11.0/com.dasun.outplay_0.11.0_arm.ipk",
+        "ipkUrl": "https://github.com/dasunNimantha/outplay/releases/download/v0.12.0/com.dasun.outplay_0.12.0_arm.ipk",
         "ipkHash": {
-          "sha256": "3d404a686eef4e44ad4b2dcd09cbd1a031617ca137f8cc7d0549a012d01aaedf"
+          "sha256": "c53fdcdf2e19b8ff7020667ac3f013cd9b358ae5db10c0ad0733e3de82ce86f2"
         },
-        "ipkSize": 9770866
+        "ipkSize": 9773052
       }
     }
   ]
