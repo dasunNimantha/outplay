@@ -2,23 +2,26 @@ Outplay is a media player for LG webOS TVs (webOS 5 and later): films and series
 video decoding, music, photos and PDFs, from USB drives, the TV's storage, DLNA servers (Plex,
 Jellyfin, MiniDLNA), SMB shares and NFS exports.
 
-**New in 0.10.0:**
+**New in 0.11.0:**
 
-- **Settings** has its own pages: Appearance (the themes), Subtitles, Playback and About, each
-  opened from a menu that shows what it holds now, and all usable with the Magic Remote pointer.
-- **Subtitles:** six colours, size, outline, shadow or a dark box behind them, and a preferred
-  language (or off, which still shows forced lines), with a picture of the screen showing them
-  at the size they will be. Settings are remembered.
-- **Playback:** a preferred audio language, a 10, 30 or 60 s skip on Left/Right, and Up Next on or
-  off.
-- **HEIC (iPhone) and AVIF photos** show in the photo viewer and as thumbnails, turned upright.
-- **FFmpeg 9.1** in place of 5.1: newer formats and fixes throughout.
-- **10-bit H.264** decoded in software is drawn straight from GPU memory, with no copy per picture:
-  less CPU on the TV (Outplay's own share drops from about 23% to 10% of a core).
-
-Since 0.9.0, 10-bit H.264 (Hi10P) decodes about 45% faster on TVs with a 64-bit kernel, in a small
-64-bit helper that comes in the package; since 0.8.0 it plays at all, decoded on the TV's CPU, up to
-1080p, with sound, seeking, resume and subtitles.
+- **Slideshow:** Up or Down starts and stops it in the photo viewer, and so does a click on the
+  on-screen hint, for remotes without Play or coloured buttons. Each photo shows for 3, 5, 10 or 30 s
+  (Settings), and the TV's screen saver stays away while it runs.
+- **Slideshow music:** open a folder with music, on a drive, share or DLNA server, and choose
+  "Slideshow music" at the top; its songs play behind the photos.
+- **Hidden folders:** "Hide" at the top of a folder takes it out of the lists. Settings can show hidden
+  folders dimmed, to bring them back.
+- **Edit** at the top of a network source opens its form, without needing the Red button.
+- **Subtitles:** a forced track in another language than the sound no longer starts by itself, and
+  subtitles that weren't picked by hand follow a change of sound. Changing subtitles works while
+  paused, and UTF-16 subtitle files are read. A film played before keeps the subtitles saved with it
+  until others are picked.
+- **Pick up where you left off:** a film on a share chosen right after Outplay starts plays once the
+  share has connected.
+- **Fixes:** a crash when the sound changes channels or rate part-way; photos missing beside a video
+  of the same name; the wrong song starting in folders of more than 1000; shares that stayed
+  disconnected after the server dropped them; damaged files that hung; long film titles running under
+  the key hints; and less work for the TV while paused and in slideshows.
 
 **Install** `com.dasun.outplay_<version>_arm.ipk` (below):
 
