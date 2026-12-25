@@ -54,6 +54,14 @@ CLIPS = {
                    ['-map', '0:v', '-map', '1:a', '-map', '2:s', '-map', '3:s', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
                     '-c:a', 'aac', '-c:s', 'srt', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=eng',
                     '-disposition:s:0', '0', '-disposition:s:1', 'forced']),
+    # a forced track per dub, listed before the full subtitles
+    'forced-dubs.mkv': (VIDEO + SOUND_48K + SOUND_48K + SOUND_48K + ['-i', 'embedded.srt'] * 4,
+                        ['-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:a', '-map', '4:s', '-map', '5:s', '-map', '6:s',
+                         '-map', '7:s', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-c:s', 'srt',
+                         '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=spa', '-metadata:s:a:2', 'language=kor',
+                         '-metadata:s:s:0', 'language=ara', '-metadata:s:s:1', 'language=spa',
+                         '-metadata:s:s:2', 'language=ger', '-metadata:s:s:3', 'language=eng',
+                         '-disposition:s:0', 'forced', '-disposition:s:1', 'forced', '-disposition:s:2', '0', '-disposition:s:3', '0']),
 }
 SUBTITLES = '1\n00:00:01,000 --> 00:00:02,000\nHello\n'
 
@@ -321,6 +329,17 @@ def main():
             case, report = run('forced.mkv', 'subtitles off keeps forced lines', HARNESS_SUBTITLE_LANGUAGE='off')
             shown = [line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line]
             check(case, len(shown) == 1 and 'subtitle track 1' in shown[0], f'only the forced track shows ({shown})')
+
+        if 'forced-dubs.mkv' in made:
+            for case_name, settings, expected in (
+                    ('forced lines for other dubs are skipped', {}, 3),
+                    ('forced lines for the dub that plays', {'HARNESS_AUDIO_LANGUAGE': 'spa'}, 1),
+                    ('no subtitles in the language that plays', {'HARNESS_AUDIO_LANGUAGE': 'kor'}, 2),
+                    ('subtitles off, forced lines only for other dubs', {'HARNESS_SUBTITLE_LANGUAGE': 'off'}, None)):
+                case, report = run('forced-dubs.mkv', case_name, **settings)
+                shown = [line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line]
+                right = not shown if expected is None else len(shown) == 1 and f'subtitle track {expected} ' in shown[0]
+                check(case, right, f'expected track {expected}, got {shown}')
 
         if 'mpeg1-mp2.mpg' in made:
             case, report = run('mpeg1-mp2.mpg')

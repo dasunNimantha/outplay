@@ -126,6 +126,7 @@ static struct {
     Motion up_next_slide;
     /* music */
     bool music;            /* the file has sound only */
+    bool subtitles_chosen; /* by hand, now or when the file last played */
     int *order;            /* the queue's play order: shuffled, or as listed */
     int music_focus;       /* MUSIC_SEEK, or a button */
     float bars[SPECTRUM_BANDS];
@@ -231,6 +232,7 @@ static void start_item(int index) {
     PlayerOptions options = {.start_ms = g.music ? 0 : resume_get(g.url), .audio_stream = PLAYER_TRACK_DEFAULT,
                              .subtitle_stream = PLAYER_TRACK_DEFAULT};
     resume_tracks(g.url, &options.audio_stream, &options.subtitle_stream);
+    g.subtitles_chosen = options.subtitle_stream != PLAYER_TRACK_DEFAULT;
     /* a track picked for this file wins over Settings' languages (the player only uses them then) */
     const Settings *prefs = settings();
     snprintf(options.subtitle_language, sizeof options.subtitle_language, "%s", prefs->subtitle_language);
@@ -298,6 +300,13 @@ static int64_t content_position_ms(void) {
     return position >= 0 ? (position - g.status.start_pts_ns) / NS_PER_MS : -1;
 }
 
+/* Subtitles that started by themselves aren't kept: they depend on the sound and on Settings. */
+static int subtitle_stream_to_keep(void) {
+    if (!g.subtitles_chosen) return PLAYER_TRACK_DEFAULT;
+    int track = g.status.subtitle_track_current;
+    return track >= 0 ? g.status.subtitle_tracks[track].stream_index : PLAYER_TRACK_OFF;
+}
+
 static void save_resume_point(void) {
     if (g.music) return; /* a song isn't something to pick up where it was left */
     int64_t position = content_position_ms();
@@ -308,8 +317,7 @@ static void save_resume_point(void) {
         .title = g.title,
         .art = g.art,
         .audio_stream = s->audio_track_current >= 0 ? s->audio_tracks[s->audio_track_current].stream_index : PLAYER_TRACK_DEFAULT,
-        .subtitle_stream =
-            s->subtitle_track_current >= 0 ? s->subtitle_tracks[s->subtitle_track_current].stream_index : PLAYER_TRACK_OFF,
+        .subtitle_stream = subtitle_stream_to_keep(),
     };
     resume_set(g.url, &details, position, s->duration_ns / NS_PER_MS, epoch_ms());
 }
@@ -455,11 +463,11 @@ static void move_menu_focus(int step) {
 static void switch_audio(int track) {
     if (track == g.status.audio_track_current) return;
     int64_t position = content_position_ms();
-    int subtitle_track = g.status.subtitle_track_current;
     PlayerOptions options = {
         .start_ms = position > 0 ? position : 0,
         .audio_stream = g.status.audio_tracks[track].stream_index,
-        .subtitle_stream = subtitle_track >= 0 ? g.status.subtitle_tracks[subtitle_track].stream_index : PLAYER_TRACK_OFF};
+        .subtitle_stream = subtitle_stream_to_keep()};
+    snprintf(options.subtitle_language, sizeof options.subtitle_language, "%s", settings()->subtitle_language);
     char toast[128];
     snprintf(toast, sizeof toast, "Audio: %s", g.status.audio_tracks[track].label);
     stop_player();
@@ -512,6 +520,7 @@ static void choose_menu_row(void) {
         break;
     case MENU_SUBTITLE_OFF:
     case MENU_SUBTITLE:
+        g.subtitles_chosen = true;
         player_select_subtitle(g.player, row->kind == MENU_SUBTITLE ? row->track : -1);
         close_list();
         return;

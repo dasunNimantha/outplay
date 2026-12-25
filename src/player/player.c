@@ -698,6 +698,50 @@ static int subtitle_track_in(const Player *p, const char *wanted) {
     return forced;
 }
 
+/* The name of a stream's language, "" when the file doesn't say. */
+static void stream_language(const AVStream *st, char *out, size_t size) {
+    const AVDictionaryEntry *tag = st ? av_dict_get(st->metadata, "language", NULL, 0) : NULL;
+    out[0] = 0;
+    if (tag && strcmp(tag->value, "und") != 0) tag_language_name(tag->value, out, size);
+}
+
+/* Discs and streaming releases carry a forced track per dub: only the one in the language being heard
+   is meant to be read. A track or sound without a language gets the benefit of the doubt. */
+static bool is_forced_for_another_language(const Player *p, int track) {
+    int stream = p->status.subtitle_tracks[track].stream_index;
+    if (stream >= SIDECAR_STREAM_BASE || !is_forced_subtitle(p, track)) return false;
+    char subtitle_language[48], sound_language[48];
+    stream_language(p->format->streams[stream], subtitle_language, sizeof subtitle_language);
+    stream_language(p->audio, sound_language, sizeof sound_language);
+    return subtitle_language[0] && sound_language[0] && strcmp(subtitle_language, sound_language) != 0;
+}
+
+/* The subtitles to show when nobody chose any, -1 for none. Subtitle tracks in a file are usually
+   there to be read: the first one shows unless another is flagged default or forced. Subtitle files
+   come after the file's own tracks. */
+static int default_subtitle_track(const Player *p) {
+    const PlayerStatus *s = &p->status;
+    bool skipped_forced = false;
+    for (int i = 0; i < s->subtitle_track_count; i++) {
+        int stream = s->subtitle_tracks[i].stream_index;
+        if (stream >= SIDECAR_STREAM_BASE) break;
+        if (is_forced_for_another_language(p, i)) skipped_forced = true;
+        else if (p->format->streams[stream]->disposition & (AV_DISPOSITION_DEFAULT | AV_DISPOSITION_FORCED)) return i;
+    }
+    if (skipped_forced) {
+        /* such files list many languages, so the first full track is as arbitrary as the first forced one */
+        char sound_language[48];
+        stream_language(p->audio, sound_language, sizeof sound_language);
+        int track = subtitle_track_in(p, sound_language);
+        if (track >= 0) return track;
+    }
+    for (int i = 0; i < s->subtitle_track_count; i++)
+        if (!is_forced_subtitle(p, i)) return i;
+    for (int i = 0; i < s->subtitle_track_count; i++)
+        if (!is_forced_for_another_language(p, i)) return i;
+    return -1;
+}
+
 static void choose_streams(Player *p) {
     AVFormatContext *fmt = p->format;
     PlayerStatus *s = &p->status;
@@ -714,15 +758,12 @@ static void choose_streams(Player *p) {
                 p->audio = fmt->streams[i];
                 break;
             }
-    int default_subtitle = -1;
     pthread_mutex_lock(&p->lock); /* the UI copies the track lists while they are filled */
     for (unsigned i = 0; i < fmt->nb_streams; i++) {
         AVStream *st = fmt->streams[i];
         st->discard = st == p->video || st == p->audio ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
         if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) add_track(s->audio_tracks, &s->audio_track_count, st);
         if (st->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
-        if (default_subtitle < 0 && (st->disposition & (AV_DISPOSITION_DEFAULT | AV_DISPOSITION_FORCED)))
-            default_subtitle = s->subtitle_track_count;
         add_track(s->subtitle_tracks, &s->subtitle_track_count, st);
     }
     s->audio_track_current = p->audio ? track_of_stream(s->audio_tracks, s->audio_track_count, p->audio->index) : -1;
@@ -731,18 +772,13 @@ static void choose_streams(Player *p) {
         track->stream_index = SIDECAR_STREAM_BASE + i;
         snprintf(track->label, sizeof track->label, "%s", p->sidecars[i].label);
     }
-    /* Subtitle tracks in a file are usually there to be read: show the first one unless one is
-       flagged default. A subtitle file next to the video counts the same, unless it is forced (those
-       only cover foreign-language lines). */
-    for (int i = 0; default_subtitle < 0 && i < s->subtitle_track_count; i++)
-        if (s->subtitle_tracks[i].stream_index < SIDECAR_STREAM_BASE || !strstr(s->subtitle_tracks[i].label, "forced")) default_subtitle = i;
-    if (default_subtitle < 0 && s->subtitle_track_count > 0) default_subtitle = 0;
+    int default_subtitle = default_subtitle_track(p);
     int requested_subtitle = p->options.subtitle_stream;
     if (requested_subtitle == PLAYER_TRACK_DEFAULT && strcmp(p->options.subtitle_language, PLAYER_SUBTITLES_FORCED_ONLY) == 0) {
         /* subtitles off, but lines in another language still need reading */
         default_subtitle = -1;
         for (int i = 0; default_subtitle < 0 && i < s->subtitle_track_count; i++)
-            if (is_forced_subtitle(p, i)) default_subtitle = i;
+            if (is_forced_subtitle(p, i) && !is_forced_for_another_language(p, i)) default_subtitle = i;
     } else if (requested_subtitle == PLAYER_TRACK_DEFAULT && p->options.subtitle_language[0]) {
         int preferred = subtitle_track_in(p, p->options.subtitle_language);
         if (preferred >= 0) default_subtitle = preferred;

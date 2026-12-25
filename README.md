@@ -195,6 +195,9 @@ Works on the TV:
 - **Subtitle files:** `Film.srt`, `Film.en.srt`, `Film.English.forced.srt` (also `.ass`, `.ssa`,
   `.vtt`) next to a video on a drive or share are offered as tracks, named by their language tag.
   Files that aren't UTF-8 are read as Windows-1252.
+- **Which subtitles start:** without a preferred language, the track flagged default or forced, else
+  the first. A forced track in another language than the sound is passed over; the full subtitles in
+  the sound's language start instead.
 - **Up Next:** when a file ends, the next file in its folder starts after a 10 s countdown. OK
   plays it at once, Back stops. With nothing after it, the folder comes back.
 - **Music** keeps the TV's screen saver away while it plays.
