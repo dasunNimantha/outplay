@@ -20,8 +20,8 @@
 #define TAG "viewer"
 #define INFO_VISIBLE_MS 3500
 #define FADE_SPEED 9.0f
-/* The slideshow's progress bar moves this often: each redraw draws the whole photo again. */
-#define PROGRESS_REDRAW_MS 80
+/* How often a slideshow checks for the next photo and the song's title. */
+#define SLIDESHOW_TICK_MS 100
 /* fit-width pages are drawn this tall at most (the GPU's texture limit is at least 4096) */
 #define MAX_PAGE_H 4096
 #define SCROLL_STEP 240.0f
@@ -151,7 +151,7 @@ static struct {
     char **titles;
     int count, index;
     bool slideshow;
-    int64_t progress_drawn_ms;
+    char song_drawn[256]; /* the song's title as last drawn */
     int64_t shown_since_ms; /* when the current photo appeared (the slideshow counts from it) */
     /* the Slideshow hint as last drawn, a button for the pointer (width 0: not on screen) */
     float slideshow_hint_x, slideshow_hint_w;
@@ -465,12 +465,15 @@ int viewer_tick(void) {
     }
     if (v.slideshow && shown && (shown->ready || shown->failed)) {
         if (now - v.shown_since_ms >= slideshow_ms()) show(v.index + 1);
-        if (now - v.progress_drawn_ms >= PROGRESS_REDRAW_MS) v.progress_drawn_ms = now, v.dirty = true;
     }
     slideshow_music_tick();
+    if (v.slideshow && v.info_until_ms) {
+        const char *song = slideshow_music_title();
+        if (strncmp(song ? song : "", v.song_drawn, sizeof v.song_drawn - 1) != 0) v.dirty = true;
+    }
     if (v.info_until_ms && now > v.info_until_ms) v.info_until_ms = 0, v.dirty = true;
     if (moving) v.dirty = true;
-    return moving ? 0 : v.slideshow ? PROGRESS_REDRAW_MS / 2 : v.info_until_ms ? 100 : 500;
+    return moving ? 0 : v.slideshow ? SLIDESHOW_TICK_MS : v.info_until_ms ? 100 : 500;
 }
 
 bool viewer_needs_redraw(void) { return v.dirty; }
@@ -587,11 +590,6 @@ void viewer_draw(void) {
         }
         return;
     }
-    if (v.slideshow) {
-        /* a thin bar along the bottom fills until the next photo */
-        float done = shown && shown->ready ? CLAMP((mono_ms() - v.shown_since_ms) / (float)slideshow_ms(), 0, 1) : 0;
-        gfx_rect(0, UI_H - 6, UI_W * done, 6, fade(COLOR_ACCENT, 0.9f));
-    }
     if (info) {
         gfx_gradient(0, 0, UI_W, 220, HEX(0x05070FE0), HEX(0x05070F00), true);
         gfx_gradient(0, UI_H - 200, UI_W, 200, HEX(0x05070F00), HEX(0x05070FE0), true);
@@ -610,6 +608,7 @@ void viewer_draw(void) {
     if (v.slideshow && info) {
         draw_pill(UI_W - 80 - text_width(FONT_BOLD, 26, "Slideshow") - 48, 52, "Slideshow");
         const char *song = slideshow_music_title();
+        snprintf(v.song_drawn, sizeof v.song_drawn, "%s", song ? song : "");
         if (song) {
             float song_w = MIN(700.0f, text_width(FONT_SEMIBOLD, 24, song) + 4);
             text_draw_fit(FONT_SEMIBOLD, 24, UI_W - 80 - song_w, 122, song_w, 2, COLOR_DIM, song);
