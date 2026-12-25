@@ -56,7 +56,7 @@ jobs:
       - name: Tests
         run: |
           cmake -B build-host -S .
-          cmake --build build-host -j"$(nproc)" --target player_tests library_tests
+          cmake --build build-host -j"$(nproc)" --target player_tests library_tests vfs_tests
           cd build-host && ctest --output-on-failure
 
       - name: Package
