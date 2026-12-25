@@ -63,6 +63,13 @@
 #define SECTION_GAP 64.0f
 #define FOCUS_ZOOM 1.04f
 
+/* the panel in the rail's place while a music folder is chosen */
+#define PANEL_X 72.0f
+#define PANEL_W 340.0f
+#define CANCEL_Y 560.0f
+#define CANCEL_W 190.0f
+#define CANCEL_H 72.0f
+
 #define GRID_X 80.0f
 #define GRID_TOP 176.0f
 #define ITEM_PAD 14.0f
@@ -153,6 +160,7 @@ static struct {
     /* home */
     EntryList sources, recent;
     RailItem rail;
+    bool choosing_music; /* a folder is being chosen for Settings' slideshow music */
     bool theme_chooser; /* Settings shows the theme cards instead of its list */
     Zone zone;
     int card_focus, recent_focus;
@@ -785,6 +793,7 @@ static int visible_cards(int *out) {
 }
 
 static int visible_recent(void) {
+    if (g.choosing_music) return 0; /* files, not folders */
     if (g.rail == RAIL_ALL) return MIN(g.recent.count, RECENT_COLUMNS);
     if (g.rail == RAIL_RECENT) return g.recent.count;
     return 0;
@@ -859,6 +868,10 @@ static void start_listing(Place *place) {
     }
 }
 
+static bool has_songs(const Place *place);
+static void choose_slideshow_music(void);
+static void close_music_chooser(void);
+
 /* Hidden folders are taken out of the list, or marked when Settings shows them. */
 static void apply_hidden_folders(Place *place) {
     if (place->kind != PLACE_FOLDER) return;
@@ -888,6 +901,7 @@ static void take_finished_listing(void) {
         apply_hidden_folders(place);
         /* what the folder holds decides which buttons there are: the focus stays on the same one */
         if (place->focus == FOCUS_HEADER && header_action != HEADER_CRUMB) focus_header_action(header_action);
+        if (g.choosing_music && place->focus == 0 && has_songs(place)) focus_header_action(HEADER_MUSIC);
         for (int i = 0; i < MAX_ITEMS; i++) motion_snap(&place->zoom[i], 1);
         if (!job->ok) snprintf(place->error, sizeof place->error, "Couldn't open this folder (%s)", job->error);
         g.dirty = true;
@@ -1026,6 +1040,11 @@ static void go_back(void) {
 /* The chosen entry and, when it comes from a folder, the playable entries after it. */
 static BrowserAction open_entry(const EntryList *list, int index, BrowserChoice *choice) {
     const Entry *entry = &list->items[index];
+    if (g.choosing_music && is_file(entry)) {
+        if (entry->kind == ENTRY_AUDIO) choose_slideshow_music();
+        else show_toast("Open a folder with songs, then choose \"Use this folder\"");
+        return BROWSER_NOTHING;
+    }
     if (entry->kind == ENTRY_PHOTO) { /* the folder's photos, to flip through from this one */
         choice->items = calloc((size_t)list->count, sizeof *choice->items);
         for (int i = 0; i < list->count; i++) {
@@ -1325,6 +1344,32 @@ static void close_theme_chooser(void) {
     settings_pages_focus_appearance();
 }
 
+/* The browser itself is the chooser: the sources, then folders with "Use this folder" at the top. The
+   rail makes way for a panel saying so (ZONE_RAIL is then its Cancel button), or it would pass for
+   the home screen. */
+static void open_music_chooser(void) {
+    g.choosing_music = true;
+    g.rail = RAIL_ALL, g.zone = ZONE_CARDS, g.card_focus = 0;
+}
+
+/* Back on Settings' row, which kept its place. */
+static void close_music_chooser(void) {
+    while (g.depth > 0) go_back();
+    g.choosing_music = false;
+    g.rail = RAIL_SETTINGS, g.zone = ZONE_SETTINGS;
+}
+
+static void follow_settings_action(SettingsAction action) {
+    if (action == SETTINGS_LEAVE) g.zone = ZONE_RAIL;
+    if (action == SETTINGS_OPEN_THEMES) open_theme_chooser();
+    if (action == SETTINGS_CHOOSE_MUSIC) open_music_chooser();
+}
+
+static void rail_section_changed(void) {
+    g.card_focus = 0, g.recent_focus = 0, g.theme_chooser = false;
+    if (g.rail == RAIL_SETTINGS) settings_pages_reset();
+}
+
 static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     g.rail_hover = -1; /* the remote took over from the pointer */
     int cards[MAX_ITEMS];
@@ -1335,6 +1380,10 @@ static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     g.dirty = true;
     if (kp->key == K_BACK || kp->key == K_EXIT) {
         if (kp->repeat) return BROWSER_NOTHING;
+        if (g.choosing_music && kp->key == K_BACK) {
+            close_music_chooser();
+            return BROWSER_NOTHING;
+        }
         if (g.zone == ZONE_CARDS && g.theme_chooser && kp->key == K_BACK) { /* the theme cards go back to the menu */
             close_theme_chooser();
             return BROWSER_NOTHING;
@@ -1351,20 +1400,20 @@ static BrowserAction home_key(const KeyPress *kp, BrowserChoice *choice) {
     }
     switch (g.zone) {
     case ZONE_RAIL:
+        if (g.choosing_music) {
+            if (kp->key == K_OK && !kp->repeat) close_music_chooser();
+            else if (dx > 0 && card_count) g.zone = ZONE_CARDS;
+            break;
+        }
         if (dy) {
-            g.rail = (RailItem)CLAMP((int)g.rail + dy, 0, RAIL_COUNT - 1), g.card_focus = 0, g.recent_focus = 0;
-            g.theme_chooser = false;
-            if (g.rail == RAIL_SETTINGS) settings_pages_reset();
+            g.rail = (RailItem)CLAMP((int)g.rail + dy, 0, RAIL_COUNT - 1);
+            rail_section_changed();
         }
         if ((dx > 0 || kp->key == K_OK) && g.rail == RAIL_SETTINGS && !g.theme_chooser) g.zone = ZONE_SETTINGS;
         else if ((dx > 0 || kp->key == K_OK) && (card_count || recent_count)) g.zone = card_count ? ZONE_CARDS : ZONE_RECENT;
         break;
     case ZONE_SETTINGS:
-        switch (settings_pages_key(kp)) {
-        case SETTINGS_LEAVE: g.zone = ZONE_RAIL; break;
-        case SETTINGS_OPEN_THEMES: open_theme_chooser(); break;
-        default: break;
-        }
+        follow_settings_action(settings_pages_key(kp));
         break;
     case ZONE_CARDS:
         if (kp->key == K_OK && !kp->repeat && choice) return open_card(cards[g.card_focus], choice);
@@ -1408,15 +1457,20 @@ static bool is_slideshow_music(const Place *place) {
     return same;
 }
 
+static bool has_songs(const Place *place) {
+    for (int i = 0; i < place->entries.count; i++)
+        if (place->entries.items[i].kind == ENTRY_AUDIO) return true;
+    return false;
+}
+
 static int header_actions(const Place *place, HeaderAction *out) {
     int count = 0;
-    if (place->source_index >= 0) out[count++] = HEADER_EDIT;
-    if (place->kind == PLACE_FOLDER && g.depth > 1 && place->location) out[count++] = HEADER_HIDE;
-    for (int i = 0; i < place->entries.count; i++)
-        if (place->entries.items[i].kind == ENTRY_AUDIO) {
-            out[count++] = HEADER_MUSIC;
-            break;
-        }
+    if (!g.choosing_music && place->source_index >= 0) out[count++] = HEADER_EDIT;
+    if (!g.choosing_music && place->kind == PLACE_FOLDER && g.depth > 1 && place->location) out[count++] = HEADER_HIDE;
+    /* While choosing, any folder: its songs can be in the folders below. Not a media server's top,
+       where finding the music would mean going through every film first. */
+    bool server_top = place->kind == PLACE_UPNP && g.depth == 1;
+    if (has_songs(place) || (g.choosing_music && place->entries.count && !server_top)) out[count++] = HEADER_MUSIC;
     return count;
 }
 
@@ -1445,7 +1499,7 @@ static const char *header_action_label(const Place *place, HeaderAction action) 
     switch (action) {
     case HEADER_EDIT: return "Edit";
     case HEADER_HIDE: return hidden_has(place->location) ? "Unhide" : "Hide";
-    default: return "Slideshow music";
+    default: return g.choosing_music ? "Use this folder" : "Slideshow music";
     }
 }
 
@@ -1453,7 +1507,7 @@ static Icon header_action_icon(const Place *place, HeaderAction action) {
     switch (action) {
     case HEADER_EDIT: return ICON_SETTINGS;
     case HEADER_HIDE: return ICON_FOLDER;
-    default: return is_slideshow_music(place) ? ICON_CHECK : ICON_MUSIC;
+    default: return g.choosing_music || is_slideshow_music(place) ? ICON_CHECK : ICON_MUSIC;
     }
 }
 
@@ -1479,29 +1533,36 @@ static void toggle_hidden_folder(void) {
     show_toast(message);
 }
 
-static void toggle_slideshow_music(void) {
+/* The folder open now, for slideshows. */
+static void choose_slideshow_music(void) {
     const Place *place = current();
     Settings *prefs = settings();
     char message[240];
-    if (is_slideshow_music(place)) {
-        prefs->slideshow_music_on = false;
-        snprintf(message, sizeof message, "Slideshows play without music");
-    } else {
-        char *key = folder_id(place->location);
-        const char *server = place->control_url ? place->control_url : "";
-        bool fits = strlen(key) < sizeof prefs->slideshow_music && strlen(server) < sizeof prefs->slideshow_music_server;
-        if (fits) {
-            prefs->slideshow_music_on = true;
-            snprintf(prefs->slideshow_music, sizeof prefs->slideshow_music, "%s", key);
-            snprintf(prefs->slideshow_music_server, sizeof prefs->slideshow_music_server, "%s", server);
-            snprintf(prefs->slideshow_music_name, sizeof prefs->slideshow_music_name, "%s", place->title);
-        }
-        free(key);
-        snprintf(message, sizeof message, fits ? "Photo slideshows now play the songs in %s" : "%s is too deep to use for slideshows",
-                 place->title);
+    char *key = folder_id(place->location);
+    const char *server = place->control_url ? place->control_url : "";
+    bool fits = strlen(key) < sizeof prefs->slideshow_music && strlen(server) < sizeof prefs->slideshow_music_server;
+    if (fits) {
+        prefs->slideshow_music_on = true;
+        snprintf(prefs->slideshow_music, sizeof prefs->slideshow_music, "%s", key);
+        snprintf(prefs->slideshow_music_server, sizeof prefs->slideshow_music_server, "%s", server);
+        snprintf(prefs->slideshow_music_name, sizeof prefs->slideshow_music_name, "%s", place->title);
+        settings_save();
     }
-    settings_save();
+    free(key);
+    snprintf(message, sizeof message, fits ? "Photo slideshows now play the songs in %s" : "%s is too deep to use for slideshows",
+             place->title);
     show_toast(message);
+    if (fits && g.choosing_music) close_music_chooser();
+}
+
+static void toggle_slideshow_music(void) {
+    if (g.choosing_music || !is_slideshow_music(current())) {
+        choose_slideshow_music();
+        return;
+    }
+    settings()->slideshow_music_on = false;
+    settings_save();
+    show_toast("Slideshows play without music");
 }
 
 static void activate_header_item(int item) {
@@ -1585,6 +1646,7 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
                 bool right_side = columns > 1 && place->focus % columns >= columns / 2;
                 place->focus = FOCUS_HEADER;
                 g.header_item = right_side ? header_view_item() : last_crumb_item();
+                if (g.choosing_music) focus_header_action(HEADER_MUSIC);
             }
         }
         break;
@@ -1701,6 +1763,12 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
         return BROWSER_NOTHING;
     }
     if (g.depth == 0) {
+        if (x < RAIL_W && g.choosing_music) {
+            bool on_cancel = x >= PANEL_X && x <= PANEL_X + CANCEL_W && y >= CANCEL_Y && y <= CANCEL_Y + CANCEL_H;
+            if (on_cancel && g.zone != ZONE_RAIL) g.zone = ZONE_RAIL, g.dirty = true;
+            if (on_cancel && click) close_music_chooser();
+            return BROWSER_NOTHING;
+        }
         if (x < RAIL_W) {
             int hovered = -1;
             for (int i = 0; i < RAIL_COUNT; i++) {
@@ -1709,11 +1777,10 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
             }
             if (hovered != g.rail_hover) g.rail_hover = hovered, g.dirty = true;
             if (click && hovered >= 0) {
-                if (g.rail != (RailItem)hovered) {
-                    g.card_focus = 0, g.recent_focus = 0, g.theme_chooser = false;
-                    if ((RailItem)hovered == RAIL_SETTINGS) settings_pages_reset();
-                }
-                g.rail = (RailItem)hovered, g.zone = ZONE_RAIL, g.dirty = true;
+                bool other_section = g.rail != (RailItem)hovered;
+                g.rail = (RailItem)hovered;
+                if (other_section) rail_section_changed();
+                g.zone = ZONE_RAIL, g.dirty = true;
                 clamp_home_focus();
             }
             return BROWSER_NOTHING;
@@ -1730,7 +1797,7 @@ BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choic
         if (g.rail == RAIL_SETTINGS && !g.theme_chooser) {
             SettingsAction action = settings_pages_pointer(x, y, click);
             if (action != SETTINGS_OUTSIDE) g.zone = ZONE_SETTINGS;
-            if (action == SETTINGS_OPEN_THEMES) open_theme_chooser();
+            follow_settings_action(action);
             g.dirty = true;
             return BROWSER_NOTHING;
         }
@@ -1832,7 +1899,7 @@ static bool animate(float dt) {
         float stride = item_h() + grid_gap();
         int columns = view_columns(), row = MAX(0, place->focus) / columns;
         float scroll = place->scroll_y.target;
-        float visible = UI_H - GRID_TOP - 40;
+        float visible = UI_H - GRID_TOP - (g.choosing_music ? 124 : 40); /* clear of the chooser's bar */
         if ((row + 1) * stride - scroll > visible) scroll = (row + 1) * stride - visible;
         if (row * stride < scroll) scroll = row * stride;
         motion_to(&place->scroll_y, MAX(0, scroll));
@@ -2219,11 +2286,38 @@ static void draw_recent_item(const Entry *entry, float x, float y, float w, floa
     card_end();
 }
 
+static void draw_music_chooser_panel(void) {
+    gfx_rect(0, 0, RAIL_W + 20, UI_H, with_alpha(g_theme->rail_shade, 0.85f));
+    gfx_rrect(PANEL_X, 150, 96, 96, 28, COLOR_ACCENT);
+    icon_draw(ICON_MUSIC, PANEL_X + 48, 198, 48, COLOR_ON_ACCENT);
+    text_draw(FONT_DISPLAY, 38, PANEL_X, 276, COLOR_TEXT, "Slideshow music");
+    text_draw_wrapped(FONT_SEMIBOLD, 26, PANEL_X, 340, PANEL_W, 5, 8, 0, COLOR_DIM,
+                      "Open the folder with your songs, then choose \"Use this folder\" at the top.");
+    bool focused = g.zone == ZONE_RAIL;
+    gfx_rrect(PANEL_X, CANCEL_Y, CANCEL_W, CANCEL_H, CANCEL_H / 2, focused ? COLOR_FOCUS : HEX(0xFFFFFF26));
+    float label_w = text_width(FONT_BOLD, 28, "Cancel");
+    text_draw(FONT_BOLD, 28, PANEL_X + (CANCEL_W - label_w) / 2, CANCEL_Y + 17, focused ? COLOR_ON_FOCUS : COLOR_TEXT, "Cancel");
+}
+
+/* Kept over the folders on the way, whose "Use this folder" could be overlooked. */
+static void draw_music_chooser_bar(void) {
+    const char *text = has_songs(current()) ? "Choosing slideshow music: \"Use this folder\" plays these songs"
+                       : g.depth > 1 && current()->entries.count
+                           ? "Choosing slideshow music: open a folder, or \"Use this folder\" for all the music in it"
+                           : "Choosing slideshow music: open a folder with songs";
+    float text_w = text_width(FONT_BOLD, 26, text), w = text_w + 120, x = (UI_W - w) / 2, y = UI_H - 104;
+    gfx_shadow(x, y + 8, w, 68, 34, 30, HEX(0x00000080));
+    gfx_rrect(x, y, w, 68, 34, COLOR_ACCENT);
+    icon_draw(ICON_MUSIC, x + 44, y + 34, 28, COLOR_ON_ACCENT);
+    text_draw(FONT_BOLD, 26, x + 76, y + 17, COLOR_ON_ACCENT, text);
+}
+
 static void draw_home(void) {
-    draw_rail();
+    if (g.choosing_music) draw_music_chooser_panel();
+    else draw_rail();
     static const char *const TITLES[RAIL_COUNT] = {"All sources", "Drives", "Network", "Recent", "Settings"};
     if (g.rail == RAIL_SETTINGS) settings_pages_draw_title(MAIN_X, 62, g.theme_chooser);
-    else text_draw(FONT_DISPLAY, 44, MAIN_X, 62, COLOR_TEXT, TITLES[g.rail]);
+    else text_draw(FONT_DISPLAY, 44, MAIN_X, 62, COLOR_TEXT, g.choosing_music ? "Where is the music?" : TITLES[g.rail]);
     text_draw_fit(FONT_SEMIBOLD, 34, UI_W - MAIN_R - 200, 66, 200, 2, COLOR_DIM, g.clock);
     if (g.discovery_running) {
         const char *searching = "Looking for media servers";
@@ -2397,8 +2491,10 @@ static void draw_folder(void) {
 
 static void draw_toast(void) {
     if (!g.toast_until_ms) return;
+    /* above the chooser's bar */
+    float raise = g.choosing_music && g.depth > 0 ? 84 : 0;
     float w = text_width(FONT_BOLD, 28, g.toast) + 80;
-    float x = (UI_W - w) / 2, y = UI_H - 150;
+    float x = (UI_W - w) / 2, y = UI_H - 150 - raise;
     gfx_shadow(x, y + 10, w, 80, 40, 30, HEX(0x00000090));
     gfx_rrect(x, y, w, 80, 40, COLOR_FOCUS);
     text_draw(FONT_BOLD, 28, x + 40, y + 22, COLOR_ON_FOCUS, g.toast);
@@ -2409,6 +2505,7 @@ void browser_draw(void) {
     draw_background();
     if (g.depth == 0) draw_home();
     else draw_folder();
+    if (g.depth > 0 && g.choosing_music) draw_music_chooser_bar();
     source_form_draw();
     draw_toast();
 }

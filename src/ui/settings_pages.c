@@ -145,7 +145,7 @@ static void row_text(SettingsRow row, const char **title, char *value, size_t si
     case ROW_SLIDESHOW_TIME: *title = "Slideshow: time per photo", snprintf(value, size, "%d seconds", v->slideshow_s); break;
     case ROW_SLIDESHOW_MUSIC:
         *title = "Slideshow music";
-        if (!v->slideshow_music[0]) snprintf(value, size, "Open a folder of songs to choose it");
+        if (!v->slideshow_music[0]) snprintf(value, size, "Choose a folder");
         else snprintf(value, size, "%s", v->slideshow_music_on ? v->slideshow_music_name : "Off");
         break;
     case ROW_HIDDEN_FOLDERS: *title = "Hidden folders", snprintf(value, size, "%s", v->show_hidden_folders ? "Shown dimmed" : "Not shown"); break;
@@ -242,9 +242,10 @@ void settings_pages_focus_appearance(void) {
     s.on_page = false, s.page = PAGE_APPEARANCE;
 }
 
-/* ←/→ or OK (+1) on the focused row of a page. */
-static SettingsAction press_row(int direction) {
+/* ←/→ on the focused row of a page, or OK (or a click) with direction 1. */
+static SettingsAction press_row(int direction, bool ok) {
     SettingsRow row = row_at(s.focus);
+    if (row == ROW_SLIDESHOW_MUSIC && direction > 0 && (ok || !row_adjustable(row))) return SETTINGS_CHOOSE_MUSIC;
     if (row_adjustable(row)) {
         adjust(row, direction);
     } else if (direction < 0) {
@@ -269,9 +270,9 @@ SettingsAction settings_pages_key(const KeyPress *kp) {
     switch (kp->key) {
     case K_UP: s.focus = MAX(0, s.focus - 1); break;
     case K_DOWN: s.focus = MIN(row_count() - 1, s.focus + 1); break;
-    case K_LEFT: return press_row(-1);
-    case K_RIGHT: return press_row(1);
-    case K_OK: return kp->repeat ? SETTINGS_HANDLED : press_row(1);
+    case K_LEFT: return press_row(-1, false);
+    case K_RIGHT: return press_row(1, false);
+    case K_OK: return kp->repeat ? SETTINGS_HANDLED : press_row(1, true);
     case K_BACK:
         if (!kp->repeat) back_to_menu();
         break;
@@ -309,7 +310,7 @@ SettingsAction settings_pages_pointer(float x, float y, bool click) {
         /* on the value's ‹ it goes down; anywhere else on the row up (or open) */
         bool lower = row_adjustable(row_at(i)) && s.lower_arrow_x[i] > 0 && x > s.lower_arrow_x[i] - ARROW_REACH &&
                      x < s.lower_arrow_x[i] + ARROW_REACH;
-        return press_row(lower ? -1 : 1);
+        return press_row(lower ? -1 : 1, true);
     }
     return SETTINGS_OUTSIDE;
 }
@@ -412,12 +413,15 @@ void settings_pages_draw(float x, float top, float width, bool focused) {
         row_text(row, &title, value, sizeof value);
         Color swatch = settings_colour(settings()->subtitle_colour);
         s.lower_arrow_x[i] = draw_row(x, row_top(i), s.rows_w, title, value, focused && i == s.focus, row_adjustable(row),
-                                      false, row == ROW_SUBTITLE_COLOUR ? &swatch : NULL);
+                                      row == ROW_SLIDESHOW_MUSIC, row == ROW_SUBTITLE_COLOUR ? &swatch : NULL);
     }
 }
 
 const char *settings_pages_hint(void) {
     if (!s.on_page) return "OK: open    ·    Back: the rail";
     if (s.page == PAGE_ABOUT) return "Back: Settings";
+    if (row_at(s.focus) == ROW_SLIDESHOW_MUSIC)
+        return row_adjustable(ROW_SLIDESHOW_MUSIC) ? "OK: choose a folder    ·    Left / Right: on or off    ·    Back: Settings"
+                                                   : "OK: choose a folder    ·    Back: Settings";
     return "Left / Right: change    ·    Back: Settings";
 }

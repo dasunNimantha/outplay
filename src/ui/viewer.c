@@ -449,6 +449,13 @@ static void take_pictures(void) {
     if (count || opened) v.dirty = true;
 }
 
+/* What plays behind the slideshow, or why nothing does; "" without music. */
+static void song_line(char *out, size_t size) {
+    const char *song = slideshow_music_title();
+    if (slideshow_music_failed()) snprintf(out, size, "No songs found in %s", settings()->slideshow_music_name);
+    else snprintf(out, size, "%s", song ? song : "");
+}
+
 int viewer_tick(void) {
     if (!v.open) return 500;
     take_pictures();
@@ -466,10 +473,13 @@ int viewer_tick(void) {
     if (v.slideshow && shown && (shown->ready || shown->failed)) {
         if (now - v.shown_since_ms >= slideshow_ms()) show(v.index + 1);
     }
+    bool music_had_failed = slideshow_music_failed();
     slideshow_music_tick();
+    if (v.slideshow && slideshow_music_failed() && !music_had_failed) v.info_until_ms = now + INFO_VISIBLE_MS;
     if (v.slideshow && v.info_until_ms) {
-        const char *song = slideshow_music_title();
-        if (strncmp(song ? song : "", v.song_drawn, sizeof v.song_drawn - 1) != 0) v.dirty = true;
+        char song[sizeof v.song_drawn];
+        song_line(song, sizeof song);
+        if (strcmp(song, v.song_drawn) != 0) v.dirty = true;
     }
     if (v.info_until_ms && now > v.info_until_ms) v.info_until_ms = 0, v.dirty = true;
     if (moving) v.dirty = true;
@@ -607,9 +617,9 @@ void viewer_draw(void) {
     }
     if (v.slideshow && info) {
         draw_pill(UI_W - 80 - text_width(FONT_BOLD, 26, "Slideshow") - 48, 52, "Slideshow");
-        const char *song = slideshow_music_title();
-        snprintf(v.song_drawn, sizeof v.song_drawn, "%s", song ? song : "");
-        if (song) {
+        song_line(v.song_drawn, sizeof v.song_drawn);
+        const char *song = v.song_drawn;
+        if (*song) {
             float song_w = MIN(700.0f, text_width(FONT_SEMIBOLD, 24, song) + 4);
             text_draw_fit(FONT_SEMIBOLD, 24, UI_W - 80 - song_w, 122, song_w, 2, COLOR_DIM, song);
             icon_draw(ICON_MUSIC, UI_W - 80 - song_w - 26, 138, 24, COLOR_DIM);

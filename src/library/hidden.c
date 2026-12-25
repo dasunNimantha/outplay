@@ -1,6 +1,7 @@
 #include "hidden.h"
 
 #include <dirent.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -11,7 +12,9 @@
 
 #define USB_KEY "usb:"
 
-static cJSON *g_keys; /* an array of folder keys */
+/* the slideshow's song search asks from its own thread */
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static cJSON *g_keys; /* an array of folder keys; under g_lock */
 static char *g_path;
 
 /* The path on the drive ("" its top, else "/Films") of a location below /tmp/usb/<disk>/<partition>,
@@ -59,18 +62,23 @@ void hidden_open(const char *path) {
     hidden_close();
     g_path = strdup(path);
     char *text = file_read(path, NULL);
-    g_keys = text ? cJSON_Parse(text) : NULL;
+    cJSON *keys = text ? cJSON_Parse(text) : NULL;
     free(text);
-    if (!cJSON_IsArray(g_keys)) {
-        cJSON_Delete(g_keys);
-        g_keys = cJSON_CreateArray();
+    if (!cJSON_IsArray(keys)) {
+        cJSON_Delete(keys);
+        keys = cJSON_CreateArray();
     }
+    pthread_mutex_lock(&g_lock);
+    g_keys = keys;
+    pthread_mutex_unlock(&g_lock);
 }
 
 void hidden_close(void) {
+    pthread_mutex_lock(&g_lock);
     cJSON_Delete(g_keys);
     free(g_path);
     g_keys = NULL, g_path = NULL;
+    pthread_mutex_unlock(&g_lock);
 }
 
 static int index_of(const char *key) {
@@ -81,9 +89,10 @@ static int index_of(const char *key) {
 }
 
 bool hidden_has(const char *location) {
-    if (!hidden_count()) return false;
     char *key = folder_id(location);
+    pthread_mutex_lock(&g_lock);
     bool has = index_of(key) >= 0;
+    pthread_mutex_unlock(&g_lock);
     free(key);
     return has;
 }
@@ -91,11 +100,13 @@ bool hidden_has(const char *location) {
 void hidden_set(const char *location, bool hide) {
     if (!g_keys) return;
     char *key = folder_id(location);
+    pthread_mutex_lock(&g_lock);
     int index = index_of(key);
     if (hide && index < 0) cJSON_AddItemToArray(g_keys, cJSON_CreateString(key));
     if (!hide && index >= 0) cJSON_DeleteItemFromArray(g_keys, index);
     free(key);
     char *text = cJSON_PrintUnformatted(g_keys);
+    pthread_mutex_unlock(&g_lock);
     if (text && g_path) file_write_atomic(g_path, text, strlen(text));
     free(text);
 }

@@ -13,6 +13,7 @@ typedef enum {
     SETTINGS_HANDLED,
     SETTINGS_LEAVE,       /* to the rail: ← or Back on the menu */
     SETTINGS_OPEN_THEMES, /* Appearance: the browser's theme cards */
+    SETTINGS_CHOOSE_MUSIC, /* the browser lets a folder be chosen for slideshow music */
 } SettingsAction;
 
 /* The menu, its first section focused. */

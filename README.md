@@ -111,7 +111,9 @@ Outplay looks like webOS's Home Hub, so it feels built into the TV.
   - **Playback:** a preferred audio language, the ←/→ skip (10, 30 or 60 s) and whether Up Next
     plays the next episode.
   - **Photos and folders:** how long a slideshow shows each photo (3, 5, 10 or 30 s), its music, and
-    whether hidden folders are left out or listed dimmed.
+    whether hidden folders are left out or listed dimmed. OK on the music opens a chooser: the
+    sources with a panel saying what to do in the rail's place, then folders with "Use this folder" at
+    the top (OK on a song does the same). Left/Right turn the music on or off.
   - **About:** the version, whether 10-bit H.264 is decoded by the 64-bit helper, and licences.
   - A track chosen for a file (and remembered with its resume point) wins over the preferred
     languages.
@@ -174,8 +176,9 @@ Works on the TV:
   (poster.jpg, <video>-poster.jpg, cover.jpg) isn't listed as photos.
 - **Slideshow:** Up/Down (also Play or Yellow, or a click on its hint) in the viewer starts and stops
   it; it goes round the folder's photos and holds off the TV's screen saver. With "Slideshow music"
-  chosen at the top of a folder of songs (on a drive, a share or a DLNA server), those songs play
-  behind it, in order and round again (`src/ui/slideshow_music.c`).
+  chosen at the top of a folder of songs (on a drive, a share or a DLNA server), or a folder chosen
+  in Settings, those songs and the ones in the folders below play behind it, in order and round
+  again; hidden folders are left out (`src/ui/slideshow_music.c`).
 - **PDFs:** read with the TV's own PDFium (`/usr/lib/libpdfium.so.1`, loaded at run time): Left/Right
   turn pages, OK switches between the whole page and the page width (Up/Down scroll), CH± jump ten
   pages. Thumbnails show the first page.

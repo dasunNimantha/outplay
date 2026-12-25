@@ -3,9 +3,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "../src/core/util.h"
+#include "../src/library/hidden.h"
 #include "../src/ui/settings.h"
 #include "../src/ui/slideshow_music.h"
 
@@ -51,6 +53,38 @@ static void tick_for(int duration_ms) {
     for (int64_t until = mono_ms() + duration_ms; mono_ms() < until; usleep(20000)) slideshow_music_tick();
 }
 
+/* An artist's folder: songs only in its albums, one album hidden, and a link leading back up. */
+static void test_folders_below(void) {
+    char artist[] = "/tmp/outplay-artist-XXXXXX";
+    CHECK(mkdtemp(artist) != NULL);
+    static const char *const ALBUMS[] = {"Album 1", "Album 1/Bonus", "Album 2", "Hidden"};
+    static const char *const SONGS[] = {"Album 1/a.wav", "Album 1/Bonus/b.wav", "Album 2/c.wav", "Hidden/h.wav"};
+    char path[320], link_path[320], keys_path[320], hidden_folder[320];
+    for (size_t i = 0; i < ARRAY_LEN(ALBUMS); i++) snprintf(path, sizeof path, "%s/%s", artist, ALBUMS[i]), mkdir(path, 0755);
+    for (size_t i = 0; i < ARRAY_LEN(SONGS); i++) snprintf(path, sizeof path, "%s/%s", artist, SONGS[i]), write_silent_wav(path);
+    snprintf(link_path, sizeof link_path, "%s/Album 2/up", artist);
+    CHECK(symlink(artist, link_path) == 0);
+    snprintf(keys_path, sizeof keys_path, "%s/hidden.json", artist);
+    snprintf(hidden_folder, sizeof hidden_folder, "%s/Hidden", artist);
+    hidden_open(keys_path);
+    hidden_set(hidden_folder, true);
+
+    snprintf(settings()->slideshow_music, sizeof settings()->slideshow_music, "%s", artist);
+    slideshow_music_play(NULL);
+    CHECK(plays_within("a.wav", 5000));
+    CHECK(plays_within("b.wav", 5000));
+    CHECK(plays_within("c.wav", 5000));
+    CHECK(plays_within("a.wav", 5000));
+    CHECK(!plays_within("h.wav", 4 * SONG_SECONDS * 1000));
+    slideshow_music_stop();
+    hidden_close();
+
+    unlink(link_path), unlink(keys_path);
+    for (size_t i = 0; i < ARRAY_LEN(SONGS); i++) snprintf(path, sizeof path, "%s/%s", artist, SONGS[i]), unlink(path);
+    for (size_t i = ARRAY_LEN(ALBUMS); i-- > 0;) snprintf(path, sizeof path, "%s/%s", artist, ALBUMS[i]), rmdir(path);
+    CHECK(rmdir(artist) == 0);
+}
+
 int main(void) {
     setenv("SDL_AUDIODRIVER", "dummy", 1);
     char folder[] = "/tmp/outplay-songs-XXXXXX", first[256], second[256], broken[256];
@@ -71,7 +105,7 @@ int main(void) {
     prefs->slideshow_music_on = true;
     snprintf(prefs->slideshow_music, sizeof prefs->slideshow_music, "%s", folder);
     slideshow_music_play(NULL);
-    CHECK(plays_within("1.wav", 5000));
+    CHECK(plays_within("1.wav", 5000) && !slideshow_music_failed());
     CHECK(plays_within("2.wav", 5000));
     CHECK(plays_within("1.wav", 8000)); /* past the broken one, and round again */
     slideshow_music_pause();
@@ -86,13 +120,15 @@ int main(void) {
     slideshow_music_play(NULL);
     CHECK(plays_within("3.mp3", 5000));
     tick_for(1500);
-    CHECK(slideshow_music_title() == NULL);
+    CHECK(slideshow_music_title() == NULL && slideshow_music_failed());
     write_silent_wav(first); /* the songs are back: starting the slideshow again tries them again */
     slideshow_music_play(NULL);
     CHECK(plays_within("1.wav", 5000));
     slideshow_music_stop();
 
     unlink(first), unlink(broken), rmdir(folder);
+
+    test_folders_below();
     printf("%s\n", failures ? "slideshow music tests FAILED" : "slideshow music tests passed");
     return failures ? 1 : 0;
 }

@@ -11,3 +11,5 @@ void slideshow_music_stop(void);
 void slideshow_music_tick(void);
 /* The song playing, or NULL. */
 const char *slideshow_music_title(void);
+/* The chosen folder has no songs that play, or didn't open. */
+bool slideshow_music_failed(void);
