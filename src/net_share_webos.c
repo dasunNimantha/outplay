@@ -12,6 +12,7 @@ typedef struct {
     NetShareDone done;
     void *context;
     SourceProtocol protocol;
+    char host[96];
     char path[160];
     char label[160];
 } Mount;
@@ -29,7 +30,7 @@ static void on_mounted(void *context, bool ok, const char *output) {
     bool mounted = ok && strncmp(output, "ok", 2) == 0;
     if (!mounted) {
         const char *detail = strncmp(output, "error\t", 6) == 0 ? output + 6 : output;
-        if (ok) share_error_text(detail, mount->protocol, error, sizeof error);
+        if (ok) share_error_text(detail, mount->protocol, mount->host, error, sizeof error);
         else snprintf(error, sizeof error, "Outplay needs the Homebrew Channel to open network shares");
         LOGI(TAG, "%s: %s (%.300s)", mount->label, error, detail);
     } else {
@@ -42,6 +43,7 @@ static void on_mounted(void *context, bool ok, const char *output) {
 void net_share_mount(const NetSource *source, NetShareDone done, void *context) {
     Mount *mount = calloc(1, sizeof *mount);
     *mount = (Mount){.done = done, .context = context, .protocol = source->protocol};
+    snprintf(mount->host, sizeof mount->host, "%s", source->host);
     char id[48];
     net_source_id(source, id, sizeof id);
     snprintf(mount->path, sizeof mount->path, NET_SHARE_ROOT "/%s", id);

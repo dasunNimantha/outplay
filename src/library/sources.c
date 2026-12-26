@@ -220,7 +220,8 @@ char *share_mount_script(const NetSource *source, const char *mount_dir) {
                "if awk -v d=\"$D\" '$2==d{f=1}END{exit !f}' /proc/mounts; then echo ok; exit 0; fi\n"
                "mkdir -p \"$D\" || { printf 'error\\tno folder to mount on\\n'; exit 0; }\n"
                /* the kernel needs an address; without mount.cifs or mount.nfs nobody resolves names for it */
-               "A=$(getent ahostsv4 \"$H\" 2>/dev/null | awk 'NR==1{print $1}'); [ -n \"$A\" ] || A=$H\n"
+               "A=$(getent ahostsv4 \"$H\" 2>/dev/null | awk 'NR==1{print $1}')\n"
+               "UNKNOWN=; [ -n \"$A\" ] || { A=$H; case \"$H\" in *:*) ;; *[!0-9.]*) UNKNOWN='Can not resolve the name. ' ;; esac; }\n"
                "try() { E=$(timeout 20 mount \"$@\" 2>&1); r=$?; [ $r -eq 124 ] && E=\"$E timed out\"; return $r; }\n",
                dir, host);
     if (source->protocol == SOURCE_SMB) {
@@ -248,7 +249,7 @@ char *share_mount_script(const NetSource *source, const char *mount_dir) {
     buf_puts(&script,
              "if [ $? -eq 0 ]; then echo ok; else rmdir \"$D\" 2>/dev/null\n"
              "  K=$(dmesg | tail -n 8 | grep -iE 'cifs|nfs' | tr '\\n' ' ')\n"
-             "  printf 'error\\t%s %s\\n' \"$(printf %s \"$E\" | tr '\\n' ' ')\" \"$K\"; fi\n"
+             "  printf 'error\\t%s%s %s\\n' \"$UNKNOWN\" \"$(printf %s \"$E\" | tr '\\n' ' ')\" \"$K\"; fi\n"
              "exit 0\n");
     char *text = strdup(buf_cstr(&script));
     buf_free(&script);
@@ -274,7 +275,7 @@ static bool mentions(const char *text, const char *const *needles) {
     return false;
 }
 
-void share_error_text(const char *output, SourceProtocol protocol, char *out, size_t size) {
+void share_error_text(const char *output, SourceProtocol protocol, const char *host, char *out, size_t size) {
     static const char *const REFUSED[] = {"= -13", "Permission denied", "read-only", "access denied", "LOGON_FAILURE",
                                           "ACCESS_DENIED", "ACCES", "AUTH", NULL};
     static const char *const MISSING[] = {"= -2", "BAD_NETWORK_NAME", "No such file", "does not exist", "NOENT",
@@ -283,8 +284,11 @@ void share_error_text(const char *output, SourceProtocol protocol, char *out, si
     static const char *const SILENT[] = {"timed out", "= -110", "= -112", "= -113", "No route", "Host is down", "TIMEOUT",
                                          "Failed to connect", "unreachable", NULL};
     static const char *const MISMATCH[] = {"= -95", "= -22", "not supported", "Invalid argument", "bad option", NULL};
+    static const char *const UNKNOWN_NAME[] = {"Can not resolv", NULL}; /* libsmb2, libnfs ("resolv") and the mount script */
     bool smb = protocol == SOURCE_SMB;
-    if (mentions(output, REFUSED))
+    if (mentions(output, UNKNOWN_NAME))
+        snprintf(out, size, "Couldn't find a server called %.80s. Try its IP address instead.", host);
+    else if (mentions(output, REFUSED))
         /* an NFS server lets non-root clients (ports above 1023) in only with the export's insecure option */
         snprintf(out, size, smb ? "The server refused the user name or password"
                                 : "The server doesn't let this TV in (the export may need the insecure option)");

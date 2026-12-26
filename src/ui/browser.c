@@ -491,7 +491,7 @@ static void *share_check_thread(void *arg) {
     char *root = vfs_root(&check->source);
     snprintf(check->path, sizeof check->path, "%s", root);
     free(root);
-    if (!check->ok) share_error_text(raw, check->source.protocol, check->error, sizeof check->error);
+    if (!check->ok) share_error_text(raw, check->source.protocol, check->source.host, check->error, sizeof check->error);
     if (!check->ok) LOGI(TAG, "share check: %s (%s)", check->error, raw);
     pthread_mutex_lock(&g.lock);
     check->next = g_checked_shares;

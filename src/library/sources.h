@@ -46,7 +46,7 @@ bool net_source_check(const NetSource *source, char *problem, size_t size);
 char *share_mount_script(const NetSource *source, const char *mount_dir);
 /* The script that unmounts everything under root_dir. */
 char *share_release_script(const char *root_dir);
-/* A sentence for the owner from the script's error output. */
-void share_error_text(const char *output, SourceProtocol protocol, char *out, size_t size);
+/* A sentence for the owner from the script's (or the built-in clients') error output. */
+void share_error_text(const char *output, SourceProtocol protocol, const char *host, char *out, size_t size);
 /* 'it'\''s' quoting for sh. */
 char *shell_quote(const char *text);

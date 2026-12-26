@@ -494,20 +494,26 @@ static void test_sources(void) {
     CHECK(script_parses(script));
     free(script);
 
-    share_error_text("mount: /d: cannot mount //nas/Media read-only. CIFS VFS: cifs_mount failed w/return code = -13", SOURCE_SMB, text, sizeof text);
+    share_error_text("mount: /d: cannot mount //nas/Media read-only. CIFS VFS: cifs_mount failed w/return code = -13", SOURCE_SMB, "nas", text, sizeof text);
     CHECK_STR(text, "The server refused the user name or password");
-    share_error_text("CIFS VFS: BAD_NETWORK_NAME: \\\\nas\\Films cifs_mount failed w/return code = -2", SOURCE_SMB, text, sizeof text);
+    share_error_text("CIFS VFS: BAD_NETWORK_NAME: \\\\nas\\Films cifs_mount failed w/return code = -2", SOURCE_SMB, "nas", text, sizeof text);
     CHECK_STR(text, "The server has no share with that name");
-    share_error_text(" timed out ", SOURCE_NFS, text, sizeof text);
+    share_error_text(" timed out ", SOURCE_NFS, "nas", text, sizeof text);
     CHECK_STR(text, "The server didn't answer");
-    share_error_text("mount(2) system call failed: Connection refused.", SOURCE_NFS, text, sizeof text);
+    share_error_text("mount(2) system call failed: Connection refused.", SOURCE_NFS, "nas", text, sizeof text);
     CHECK_STR(text, "That computer isn't running an NFS server");
-    share_error_text("mount.nfs: access denied by server", SOURCE_NFS, text, sizeof text);
+    share_error_text("mount.nfs: access denied by server", SOURCE_NFS, "nas", text, sizeof text);
     CHECK_STR(text, "The server doesn't let this TV in (the export may need the insecure option)");
-    share_error_text("Session setup failed with (0xc000006d) STATUS_LOGON_FAILURE", SOURCE_SMB, text, sizeof text);
+    share_error_text("Session setup failed with (0xc000006d) STATUS_LOGON_FAILURE", SOURCE_SMB, "nas", text, sizeof text);
     CHECK_STR(text, "The server refused the user name or password");
-    share_error_text("Tree Connect failed with (0xc00000cc) STATUS_BAD_NETWORK_NAME", SOURCE_SMB, text, sizeof text);
+    share_error_text("Tree Connect failed with (0xc00000cc) STATUS_BAD_NETWORK_NAME", SOURCE_SMB, "nas", text, sizeof text);
     CHECK_STR(text, "The server has no share with that name");
+    share_error_text("Invalid address:nas  Can not resolve into IPv4/v6.", SOURCE_SMB, "nas", text, sizeof text);
+    CHECK_STR(text, "Couldn't find a server called nas. Try its IP address instead.");
+    share_error_text("Invalid address:nas. Can not resolv into IPv4/v6 structure. getaddrinfo error -2", SOURCE_NFS, "nas", text, sizeof text);
+    CHECK_STR(text, "Couldn't find a server called nas. Try its IP address instead.");
+    share_error_text("Can not resolve the name. mount: mounting //nas/Media failed: Invalid argument", SOURCE_SMB, "nas", text, sizeof text);
+    CHECK_STR(text, "Couldn't find a server called nas. Try its IP address instead.");
 }
 
 static void test_lyrics(void) {
