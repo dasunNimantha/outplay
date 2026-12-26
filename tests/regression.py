@@ -12,6 +12,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 SKIPPED = 77
 CLIP_SECONDS = 3
@@ -33,11 +36,13 @@ CLIPS = {
     'xvid.avi': (VIDEO + SOUND_44K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-c:a', 'libmp3lame']),
     # B-frames, and a keyframe only at the start (XviD's are often ten seconds apart)
     'xvid-bframes.avi': (VIDEO + SOUND_48K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-bf', '2', '-g', '300', '-c:a', 'ac3']),
-    'xvid-mp2.avi': (VIDEO + SOUND_48K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-c:a', 'mp2']),
+    'xvid-mp2.avi': (VIDEO + SOUND_48K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-c:a', 'mp2', '-ac', '1', '-b:a', '384k']),
     'divx3.avi': (VIDEO + SOUND_44K, ['-c:v', 'msmpeg4', '-vtag', 'DIV3', '-c:a', 'libmp3lame']),
     'dvd.mpg': (VIDEO + SOUND_48K, ['-c:v', 'mpeg2video', '-c:a', 'ac3']),
     'mjpeg.avi': (VIDEO + SOUND_44K, ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-c:a', 'pcm_s16le']),
-    'mpeg1-mp2.mpg': (VIDEO + SOUND_44K, ['-c:v', 'mpeg1video', '-c:a', 'mp2']),
+    'mpeg1-mp2.mpg': (VIDEO + SOUND_44K, ['-c:v', 'mpeg1video', '-c:a', 'mp2', '-ac', '1', '-b:a', '384k']),
+    'mpeg1-mono.mpg': (VIDEO + SOUND_44K, ['-c:v', 'mpeg1video', '-c:a', 'mp2', '-ac', '1', '-b:a', '96k']),
+    'mpeg2-mp2.mpg': (VIDEO + SOUND_48K, ['-c:v', 'mpeg2video', '-c:a', 'mp2', '-ac', '2']),
     # 10-bit H.264, which LG's decoders can't play: decoded in software
     # (a keyframe a second: software video seeks to the keyframe before the target)
     'hi10p.mkv': (VIDEO + SOUND_48K, ['-c:v', 'libx264', '-profile:v', 'high10', '-pix_fmt', 'yuv420p10le', '-g', '25',
@@ -149,12 +154,17 @@ def check_bufferstream(case, report, video, audio):
         check(case, codecs.get('audio') == audio, f"audio codec {audio}, not {codecs.get('audio')}")
 
 
-def check_media_server(case, report, video):
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def check_media_server(case, report, video, scheme='file:///'):
     check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
     payload = report['payload']
     check(case, payload is not None and isinstance(payload['args'][0], str), 'loads the file through the media server')
     if payload and isinstance(payload['args'][0], str):
-        check(case, payload['args'][0].startswith('file:///'), f"a file URI: {payload['args'][0]}")
+        check(case, payload['args'][0].startswith(scheme), f"a {scheme} address: {payload['args'][0]}")
         check(case, 'windowId' in payload['args'][1]['option'], 'passes the video window')
     check(case, report.get('video') == video, f"reports {video} video, not {report.get('video')}")
     check(case, not report['audio'], 'feeds nothing')
@@ -220,11 +230,26 @@ def main():
                   f"a silent decoder is reported ({report.get('error')})")
 
         # The media server route: older formats in local files.
-        for name, video in [('xvid.avi', 'MPEG-4'), ('dvd.mpg', 'MPEG-2'), ('mjpeg.avi', 'MJPEG')]:
+        for name, video in [('xvid.avi', 'MPEG-4'), ('dvd.mpg', 'MPEG-2'), ('mjpeg.avi', 'MJPEG'),
+                            ('mpeg2-mp2.mpg', 'MPEG-2'), ('mpeg1-mono.mpg', 'MPEG-1')]:
             if name in made:
                 case, report = run(name)
                 check_media_server(case, report, video)
                 check_clock(case, report, 'after start')
+
+        # From a DLNA server it opens the address itself; MPEG-4 is decoded here instead.
+        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=folder))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for name, video in [('dvd.mpg', 'MPEG-2'), ('mjpeg.avi', 'MJPEG'), ('xvid.avi', 'MPEG-4')]:
+            if name in made:
+                case = f'{name} from a server'
+                print(case)
+                report = play(harness, folder, f'http://127.0.0.1:{server.server_port}/{name}', case.replace(' ', '-'))
+                if video == 'MPEG-4':
+                    check(case, report.get('state') == STATE_ENDED and report['payload'] is None, 'decoded here, to the end')
+                else:
+                    check_media_server(case, report, video, 'http://')
+        server.shutdown()
 
         if 'xvid.avi' in made:
             odd_folder = os.path.join(folder, 'Old films')
@@ -386,7 +411,7 @@ def main():
         if 'mpeg1-mp2.mpg' in made:
             case, report = run('mpeg1-mp2.mpg')
             check(case, report.get('state') == STATE_FAILED and 'MP2' in report.get('error', ''),
-                  f"MP2 sound is refused with a reason ({report.get('error')})")
+                  f"mono MP2 sound above 192 kbit/s is refused with a reason ({report.get('error')})")
             check(case, report['payload'] is None, 'nothing is loaded')
     finally:
         shutil.rmtree(folder, ignore_errors=True)

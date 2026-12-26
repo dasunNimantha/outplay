@@ -23,6 +23,7 @@
 #include "../../third_party/cJSON.h"
 #include "../core/util.h"
 #include "../library/media_open.h"
+#include "../library/share_relay.h"
 #include "../library/vfs.h"
 #include "ffmpeg_compat.h"
 #include "media_info.h"
@@ -169,6 +170,7 @@ struct Player {
     int64_t pending_seek_check_ns; /* target of the last seek, until its first video packet */
     bool eos_pushed;
     SoftwareVideo soft_video;
+    ShareRelay *relay; /* the file, for the media server, when it is on a share it can't read */
     bool through_media_server; /* the TV opens and demuxes the file itself: nothing is fed */
     int64_t media_server_report_base_ns; /* its time reports count from the last seek: its target */
     int64_t media_server_seek_mono_ms;
@@ -1729,7 +1731,7 @@ static void *play_music(Player *p) {
 }
 
 /* ---- video decoded here: 10-bit H.264, which LG's video decoders can't play, and MPEG-4 (DivX, XviD)
-   the TV's media server can't open (it only opens local files) */
+   that isn't a local file (media_server_plays) */
 
 /* Up to 1080p: with three threads, a 43UR7550 decodes 1080p High 10 at 6-9 Mbit/s at about 1.9x real
    time in the 64-bit helper, 1.3x in this process. */
@@ -2250,16 +2252,34 @@ static void offer_media_server_tracks(Player *p) {
     select_subtitle(p, current);
 }
 
+static bool media_server_refuses(const AVStream *audio) {
+    const AVCodecParameters *par = audio->codecpar;
+    return media_server_refuses_audio(par->codec_id, par->ch_layout.nb_channels, par->bit_rate);
+}
+
+/* MPEG-4 from the network is decoded here instead: every sound track and the subtitles in the file can
+   then be chosen, which the media server doesn't offer. */
 static bool media_server_plays(Player *p) {
-    if (p->url[0] != '/' || !media_server_video_codec(p->video->codecpar->codec_id)) return false;
+    if (!media_server_video_codec(p->video->codecpar->codec_id)) return false;
+    bool local = p->url[0] == '/', network = strncmp(p->url, "http://", 7) == 0 || vfs_is_remote(p->url);
+    if (!plays_in_software(p->video)) return local || network;
     AVStream *audio = first_stream(p->format, AVMEDIA_TYPE_AUDIO);
-    return !audio || !media_server_refuses_audio(audio->codecpar->codec_id) || !plays_in_software(p->video);
+    return local && !(audio && media_server_refuses(audio));
+}
+
+/* The address the media server opens the file at. malloc'd; NULL when it can't be offered. */
+static char *media_server_uri(Player *p) {
+    if (p->url[0] == '/') return file_uri(p->url);
+    if (!vfs_is_remote(p->url)) return http_uri(p->url);
+    char address[160];
+    p->relay = share_relay_start(p->url, address, sizeof address);
+    return p->relay ? strdup(address) : NULL;
 }
 
 static void *play_through_media_server(Player *p) {
     p->audio = first_stream(p->format, AVMEDIA_TYPE_AUDIO);
-    if (p->audio && media_server_refuses_audio(p->audio->codecpar->codec_id))
-        return fail(p, "The TV can't play %s video with %s sound", format_name(p->video->codecpar->codec_id),
+    if (p->audio && media_server_refuses(p->audio))
+        return fail(p, "The TV can't play %s video with mono %s sound above 192 kbit/s", format_name(p->video->codecpar->codec_id),
                     format_name(p->audio->codecpar->codec_id)), NULL;
     p->through_media_server = true;
     offer_media_server_tracks(p);
@@ -2270,7 +2290,8 @@ static void *play_through_media_server(Player *p) {
     pthread_mutex_unlock(&p->lock);
     notify(p);
 
-    char *uri = file_uri(p->url);
+    char *uri = media_server_uri(p);
+    if (!uri) return fail(p, "Couldn't pass this file on to the TV's player"), NULL;
     char *payload = build_file_load_payload(uri, p->app_id, p->window_id);
     free(uri);
     LOGI(TAG, "load through the media server: %s", payload);
@@ -2641,6 +2662,7 @@ void player_close(Player *p) {
 
 static void free_player(Player *p) {
     release_pipeline(p);
+    share_relay_stop(p->relay);
     av_bsf_free(&p->annexb);
     close_software_audio(&p->soft_audio);
     avcodec_free_context(&p->subtitle_decoder);

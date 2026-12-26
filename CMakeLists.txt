@@ -28,7 +28,7 @@ if(OUTPLAY_WEBOS)
   add_executable(outplay
     src/main.c src/app.c src/platform_webos.c src/tv_settings_webos.c src/usb_access_webos.c src/root_exec_webos.c src/net_share_webos.c src/capabilities_webos.c
     src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
-    src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
+    src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c src/library/share_relay.c
     src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_pages.c src/ui/slideshow_music.c src/ui/subtitle_draw.c
     src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c src/player/pipeline.cpp
     third_party/cJSON.c)
@@ -62,7 +62,7 @@ else()
     add_executable(outplay-preview
       src/main.c src/app.c src/platform_desktop.c src/tv_settings_desktop.c src/usb_access_desktop.c src/net_share_desktop.c src/capabilities_desktop.c
       src/core/util.c src/core/xml.c src/core/http.c src/core/url.c src/core/resume.c
-      src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c
+      src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/sources.c src/library/thumbnail.c src/library/picture.c src/library/lyrics.c src/library/vfs.c src/library/media_open.c src/library/share_relay.c
       src/ui/gfx.c src/ui/theme.c src/ui/font.c src/ui/keys.c src/ui/icons.c src/ui/artwork.c src/ui/images.c src/ui/browser.c src/ui/source_form.c src/ui/viewer.c src/ui/player_screen.c src/ui/settings.c src/ui/settings_pages.c src/ui/slideshow_music.c src/ui/subtitle_draw.c
       src/player/subtitles.c src/player/spectrum.c src/player/video_frames.c tools/preview/preview_player.c
       third_party/cJSON.c)
@@ -78,14 +78,14 @@ else()
   if(HARNESS_FOUND)
     add_executable(player_harness tests/player_harness.c tests/fake_pipeline.c
       src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
-      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c third_party/cJSON.c)
+      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c src/library/share_relay.c third_party/cJSON.c)
     target_include_directories(player_harness PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(player_harness PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
       ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
     # The same player over a stand-in that keeps time, driven by a script (tests/player_requests.py)
     add_executable(player_script tests/player_script.c tests/paced_pipeline.c
       src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
-      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c third_party/cJSON.c)
+      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c src/library/share_relay.c third_party/cJSON.c)
     target_include_directories(player_script PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(player_script PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
       ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
@@ -97,7 +97,7 @@ else()
     # A slideshow's music through the real player
     add_executable(slideshow_music_tests tests/slideshow_music_tests.c tests/fake_pipeline.c src/ui/slideshow_music.c src/ui/settings.c
       src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
-      src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/vfs.c src/library/sources.c src/library/media_open.c
+      src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/vfs.c src/library/sources.c src/library/media_open.c src/library/share_relay.c
       src/core/util.c src/core/url.c src/core/xml.c src/core/http.c src/core/resume.c third_party/cJSON.c)
     target_include_directories(slideshow_music_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(slideshow_music_tests PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
@@ -124,7 +124,7 @@ else()
   target_include_directories(library_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
   target_link_libraries(library_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m)
   add_test(NAME library_tests COMMAND library_tests)
-  add_executable(vfs_tests tests/vfs_tests.c src/library/vfs.c src/library/sources.c src/core/util.c src/core/url.c third_party/cJSON.c)
+  add_executable(vfs_tests tests/vfs_tests.c src/library/share_relay.c src/library/vfs.c src/library/sources.c src/core/util.c src/core/url.c third_party/cJSON.c)
   target_include_directories(vfs_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
   target_link_libraries(vfs_tests PRIVATE pthread m)
   add_test(NAME vfs_tests COMMAND vfs_tests)

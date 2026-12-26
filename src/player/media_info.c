@@ -129,7 +129,9 @@ bool media_server_video_codec(enum AVCodecID codec) {
     }
 }
 
-bool media_server_refuses_audio(enum AVCodecID codec) { return codec == AV_CODEC_ID_MP2; }
+bool media_server_refuses_audio(enum AVCodecID codec, int channels, int64_t bit_rate) {
+    return codec == AV_CODEC_ID_MP2 && channels == 1 && bit_rate > 192000;
+}
 
 char *file_uri(const char *path) {
     static const char HEX[] = "0123456789ABCDEF";
@@ -143,6 +145,18 @@ char *file_uri(const char *path) {
             char escaped[4] = {'%', HEX[*c >> 4], HEX[*c & 15], 0};
             buf_puts(&out, escaped);
         }
+    }
+    return buf_cstr(&out);
+}
+
+char *http_uri(const char *address) {
+    static const char HEX[] = "0123456789ABCDEF";
+    Buf out = {0};
+    for (const unsigned char *c = (const unsigned char *)address; *c; c++) {
+        bool unsafe = *c <= ' ' || *c >= 0x7f || strchr("\"\\<>^`{|}", *c);
+        char text[4] = {(char)*c, 0};
+        if (unsafe) text[0] = '%', text[1] = HEX[*c >> 4], text[2] = HEX[*c & 15];
+        buf_puts(&out, text);
     }
     return buf_cstr(&out);
 }

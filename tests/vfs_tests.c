@@ -1,14 +1,19 @@
 /* Shares through the real vfs.c, with stand-ins for libsmb2 and libnfs: a server that dropped its idle
  * sessions, and a wrong password being tried. */
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <nfsc/libnfs.h>
 #include <smb2/smb2.h>
 #include <smb2/libsmb2.h>
 
 #include "../src/core/util.h"
+#include "../src/library/share_relay.h"
 #include "../src/library/vfs.h"
 
 static int failures;
@@ -25,12 +30,16 @@ static int failures;
 
 #define PASSWORD "right"
 
-static int g_restarts, g_logins, g_open_sessions;
+static _Atomic int g_restarts; /* the relay reads on its own threads */
+static int g_logins, g_open_sessions;
 
 struct smb2_context {
     int logged_in_at; /* g_restarts then */
     char password[32];
 };
+#define FILE_SIZE (3 << 20)
+static uint8_t file_byte(uint64_t offset) { return (uint8_t)(offset * 7 + offset / 251); }
+
 struct smb2fh { int unused; };
 struct smb2dir { bool read; };
 
@@ -78,13 +87,16 @@ struct smb2fh *smb2_open(struct smb2_context *smb, const char *path, int flags) 
 int smb2_fstat(struct smb2_context *smb, struct smb2fh *file, struct smb2_stat_64 *st) {
     (void)smb, (void)file;
     memset(st, 0, sizeof *st);
-    st->smb2_size = 1000;
+    st->smb2_size = FILE_SIZE;
     return 0;
 }
 int smb2_close(struct smb2_context *smb, struct smb2fh *file) { return free(file), alive(smb) ? 0 : -1; }
 uint32_t smb2_get_max_read_size(struct smb2_context *smb) { return (void)smb, 65536; }
 int smb2_pread(struct smb2_context *smb, struct smb2fh *file, uint8_t *buffer, uint32_t count, uint64_t offset) {
-    return (void)smb, (void)file, (void)buffer, (void)count, (void)offset, -1;
+    (void)file;
+    if (!alive(smb)) return -1;
+    for (uint32_t i = 0; i < count; i++) buffer[i] = file_byte(offset + i);
+    return (int)count;
 }
 
 /* NFS isn't tested here */
@@ -117,6 +129,77 @@ static bool lists(const char *url) {
     return ok;
 }
 
+static int connect_to_relay(const char *address, const char *method, const char *range) {
+    int port = 0;
+    char path[128] = "", request[400];
+    CHECK(sscanf(address, "http://127.0.0.1:%d%127s", &port, path) == 2);
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int connection = socket(AF_INET, SOCK_STREAM, 0);
+    if (connect(connection, (struct sockaddr *)&to, sizeof to) != 0) return close(connection), -1;
+    snprintf(request, sizeof request, "%s %s HTTP/1.1\r\nHost: tv\r\n%s%s%s\r\n", method, path, range ? "range: bytes=" : "", range ? range : "",
+             range ? "\r\n" : "");
+    CHECK(send(connection, request, strlen(request), 0) == (ssize_t)strlen(request));
+    return connection;
+}
+
+/* What the relay answers; the body's length, or -1 when a byte isn't the file's at first + its place. */
+static long fetch(const char *address, const char *method, const char *range, uint64_t first, char *headers, size_t headers_size) {
+    int connection = connect_to_relay(address, method, range);
+    static char answer[FILE_SIZE + 1024];
+    size_t length = 0;
+    for (ssize_t got; (got = recv(connection, answer + length, sizeof answer - length - 1, 0)) > 0;) length += (size_t)got;
+    close(connection);
+    answer[length] = 0;
+    char *body = strstr(answer, "\r\n\r\n");
+    CHECK(body != NULL);
+    if (!body) return -1;
+    body += 4;
+    snprintf(headers, headers_size, "%.*s", (int)(body - answer), answer);
+    long body_length = (long)(answer + length - body);
+    for (long i = 0; i < body_length; i++)
+        if ((uint8_t)body[i] != file_byte(first + (uint64_t)i)) return -1;
+    return body_length;
+}
+
+static void test_relay(const char *film) {
+    char address[160], headers[512];
+    ShareRelay *relay = share_relay_start(film, address, sizeof address);
+    CHECK(relay != NULL);
+    CHECK(strcmp(address + strlen(address) - 4, ".mkv") == 0);
+    CHECK(fetch(address, "GET", NULL, 0, headers, sizeof headers) == FILE_SIZE && strstr(headers, "200 OK"));
+    CHECK(fetch(address, "HEAD", NULL, 0, headers, sizeof headers) == 0 && strstr(headers, "Content-Length: 3145728"));
+    CHECK(fetch(address, "GET", "1000-1999", 1000, headers, sizeof headers) == 1000);
+    CHECK(strstr(headers, "206 Partial") && strstr(headers, "bytes 1000-1999/3145728"));
+    CHECK(fetch(address, "GET", "3145000-", 3145000, headers, sizeof headers) == 728);
+    CHECK(fetch(address, "GET", "-100", FILE_SIZE - 100, headers, sizeof headers) == 100);
+    CHECK(fetch(address, "GET", "3145728-", 0, headers, sizeof headers) == 0 && strstr(headers, "416"));
+    char wrong[200];
+    snprintf(wrong, sizeof wrong, "%s", address);
+    wrong[strlen("http://127.0.0.1:12345/") + 3] ^= 1; /* a guess at the random part */
+    CHECK(fetch(wrong, "GET", NULL, 0, headers, sizeof headers) == 0 && strstr(headers, "404"));
+
+    /* the server drops the connection part-way: the rest comes over a new one */
+    int paused = connect_to_relay(address, "GET", NULL);
+    usleep(100000); /* the relay is now waiting for us to read */
+    g_restarts++;
+    size_t total = 0;
+    static char bytes[65536];
+    for (ssize_t got; (got = recv(paused, bytes, sizeof bytes, 0)) > 0;) total += (size_t)got;
+    close(paused);
+    CHECK(total > FILE_SIZE);
+
+    /* stopping ends a transfer nobody is reading, and the address */
+    paused = connect_to_relay(address, "GET", NULL);
+    usleep(100000);
+    share_relay_stop(relay);
+    total = 0;
+    for (ssize_t got; (got = recv(paused, bytes, sizeof bytes, 0)) > 0;) total += (size_t)got;
+    close(paused);
+    CHECK(total > 0 && total < FILE_SIZE);
+    usleep(100000);
+    CHECK(connect_to_relay(address, "GET", NULL) < 0);
+}
+
 int main(void) {
     NetSource share = {.protocol = SOURCE_SMB, .host = "nas", .path = "films", .user = "me", .password = PASSWORD};
     char error[160];
@@ -131,12 +214,13 @@ int main(void) {
     for (int i = 0; i < 3; i++) CHECK((files[i] = vfs_open(film, error, sizeof error)) != NULL);
     for (int i = 0; i < 3; i++) vfs_close(files[i]);
     CHECK(g_open_sessions == 3);
-    g_restarts++, g_logins = 0;
+    g_restarts++;
+    g_logins = 0;
     CHECK(lists(root));
     CHECK(g_logins == 1 && g_open_sessions == 1); /* the other dead ones went too */
     g_restarts++;
     VfsFile *file = vfs_open(film, error, sizeof error);
-    CHECK(file && vfs_size(file) == 1000);
+    CHECK(file && vfs_size(file) == FILE_SIZE);
     vfs_close(file);
 
     g_logins = 0;
@@ -162,6 +246,8 @@ int main(void) {
     g_restarts++;
     CHECK(lists(root));
     CHECK(vfs_check(&share, error, sizeof error));
+
+    test_relay(film);
 
     free(root), free(film), free(missing);
     printf("%s\n", failures ? "vfs tests FAILED" : "vfs tests passed");

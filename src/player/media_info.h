@@ -31,10 +31,13 @@ char *build_load_payload(const LoadParams *params);
  * and XviD, MPEG-1/2, MJPEG), which the TV's media server plays from a file, demuxing and decoding
  * them itself. */
 bool media_server_video_codec(enum AVCodecID codec);
-/* Its decoders stall on these (MP2 sound): the load never completes. */
-bool media_server_refuses_audio(enum AVCodecID codec);
+/* Its decoders stall on mono MP2 sound above 192 kbit/s: the load never completes. MPEG doesn't allow it,
+ * but FFmpeg's encoder makes it (384 kbit/s unless told otherwise). */
+bool media_server_refuses_audio(enum AVCodecID codec, int channels, int64_t bit_rate);
 /* "file://" URI of an absolute path, percent-encoded. malloc'd. */
 char *file_uri(const char *path);
+/* An HTTP address as a server gave it, with what mustn't stand in a URI or in JSON percent-encoded. malloc'd. */
+char *http_uri(const char *address);
 /* malloc'd JSON for StarfishMediaAPIs::Load of a file the media server opens itself. */
 char *build_file_load_payload(const char *uri, const char *app_id, const char *window_id);
 

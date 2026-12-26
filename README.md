@@ -63,8 +63,12 @@ file / URL ─► FFmpeg demux (bundled FFmpeg 9.1) ─────────�
   picture silently, with no audio decoder allocated. So DTS is decoded in software.
 - **Older formats** (DivX/XviD, MPEG-1/2, Motion JPEG) get no picture through BUFFERSTREAM. Local
   files in these formats are handed to the TV's own media server, which demuxes and decodes them in
-  hardware. It only opens local files, so DivX/XviD from anywhere else (a DLNA server, a share read by
-  Outplay itself) is decoded by Outplay in its own process, the way 10-bit H.264 is below. Seeks there
+  hardware, and deinterlaces them. A DLNA server's address goes to it as it is; a file on a share
+  Outplay reads itself goes through `src/library/share_relay.c`, an HTTP server on 127.0.0.1 with a
+  random path. It stalls on mono MP2 sound above 192 kbit/s (which MPEG doesn't allow), so that is
+  refused.
+- **DivX/XviD** from the network, or with such sound, is decoded by Outplay in its own process, the
+  way 10-bit H.264 is below: every sound track and the subtitles in the file can then be chosen. Seeks
   decode from the keyframe up to the target, as XviD's keyframes are often ten seconds apart.
 - **10-bit H.264** (Hi10P, common for anime), which LG's decoders can't play, is decoded by Outplay
   up to 1080p: three FFmpeg threads, converted to 8-bit with NEON and drawn with a YUV shader in the
@@ -192,9 +196,9 @@ Works on the TV:
   Left/Right 10 s, or click it), and Shuffle, Previous, Play/Pause, Next and Repeat (off, album,
   song). CH+/CH- change songs. A song queues its whole folder; songs don't keep resume points.
 - **Playback:** HEVC 10-bit in hardware, DTS and AAC audio, VobSub, seeking, pause. Surround DTS
-  and TrueHD go to the TV as Dolby Digital 5.1. DivX/XviD, MPEG-1/2 and Motion JPEG play from local
-  files through the TV's media server (not with MP2 sound, which it stalls on). 10-bit H.264, and
-  DivX/XviD that isn't a local file, play decoded by Outplay, with stereo sound.
+  and TrueHD go to the TV as Dolby Digital 5.1. MPEG-1/2, Motion JPEG and
+  local DivX/XviD play through the TV's media server (not with mono MP2 sound above 192 kbit/s, which it stalls on).
+  10-bit H.264, and DivX/XviD from the network, play decoded by Outplay, with stereo sound.
 - **Track menu:** switches audio and subtitles. Switching audio reopens the file at the same
   position (~0.5 s), because another track can need the other audio path.
 - **Subtitle files:** `Film.srt`, `Film.en.srt`, `Film.English.forced.srt` (also `.ass`, `.ssa`,
@@ -285,7 +289,8 @@ player against a stand-in for the TV's pipeline:
   the decoder helper and in Outplay's own process (the same pictures), and when the helper is missing
   or dies part-way;
 - DivX/XviD decoded in software when it isn't a local file, including exact resume and seeking;
-- the MP2 refusal.
+- MPEG-2 and MJPEG from an HTTP server, through the media server;
+- MP2 sound: stereo and mono through the media server, and mono above 192 kbit/s refused.
 
 `tests/player_requests.py` runs the same player over a pipeline that keeps
 time: subtitle changes while paused, seeks on servers that can't, stalled files, sound that changes part-way.
