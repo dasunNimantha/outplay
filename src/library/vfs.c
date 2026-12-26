@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "vfs.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -254,15 +255,25 @@ struct VfsFile {
     struct nfsfh *nfs_file;
     int64_t size;
     uint32_t max_read; /* SMB: the server's largest read */
+    bool missing;      /* the server answered that there is no such file: the connection is fine */
 };
 
-static VfsFile *open_on_source(const NetSource *source, const char *path, bool reuse_idle, bool *was_pooled, char *error,
+/* libsmb2 gives the status only in its message; a lost connection leaves another one. */
+static bool smb_says_missing(struct smb2_context *smb) {
+    const char *message = smb2_get_error(smb);
+    return strncmp(message, "Open failed with", 16) == 0 &&
+           (strstr(message, "OBJECT_NAME_NOT_FOUND") || strstr(message, "OBJECT_PATH_NOT_FOUND"));
+}
+
+/* worth_retrying: it failed on an idle connection, which may only have been dead. */
+static VfsFile *open_on_source(const NetSource *source, const char *path, bool reuse_idle, bool *worth_retrying, char *error,
                                size_t error_size) {
     VfsFile *file = calloc(1, sizeof *file);
     bool ok = connect_to(source, reuse_idle, &file->connection, error, error_size);
-    *was_pooled = ok && file->connection.pooled;
+    bool pooled = ok && file->connection.pooled;
     if (ok && file->connection.smb) {
         file->smb_file = smb2_open(file->connection.smb, path, O_RDONLY);
+        file->missing = !file->smb_file && smb_says_missing(file->connection.smb);
         struct smb2_stat_64 st;
         ok = file->smb_file && smb2_fstat(file->connection.smb, file->smb_file, &st) == 0;
         if (ok) file->size = (int64_t)st.smb2_size, file->max_read = smb2_get_max_read_size(file->connection.smb);
@@ -270,12 +281,14 @@ static VfsFile *open_on_source(const NetSource *source, const char *path, bool r
     } else if (ok) {
         char *absolute = str_printf("/%s", path);
         struct nfs_stat_64 st;
-        ok = nfs_open(file->connection.nfs, absolute, O_RDONLY, &file->nfs_file) == 0 &&
-             nfs_fstat64(file->connection.nfs, file->nfs_file, &st) == 0;
+        int opened = nfs_open(file->connection.nfs, absolute, O_RDONLY, &file->nfs_file);
+        file->missing = opened == -ENOENT;
+        ok = opened == 0 && nfs_fstat64(file->connection.nfs, file->nfs_file, &st) == 0;
         free(absolute);
         if (ok) file->size = (int64_t)st.nfs_size;
         else snprintf(error, error_size, "%s", nfs_get_error(file->connection.nfs));
     }
+    *worth_retrying = !ok && pooled && !file->missing;
     if (!ok) {
         vfs_close(file);
         return NULL;
@@ -290,11 +303,11 @@ VfsFile *vfs_open(const char *url, char *error, size_t error_size) {
         snprintf(error, error_size, "unknown network source");
         return NULL;
     }
-    bool pooled;
-    VfsFile *file = open_on_source(&source, path, true, &pooled, error, error_size);
-    if (!file && pooled) {
+    bool worth_retrying;
+    VfsFile *file = open_on_source(&source, path, true, &worth_retrying, error, error_size);
+    if (worth_retrying) {
         drop_idle(&source);
-        file = open_on_source(&source, path, false, &pooled, error, error_size);
+        file = open_on_source(&source, path, false, &worth_retrying, error, error_size);
     }
     net_source_free(&source);
     return file;
@@ -325,7 +338,7 @@ void vfs_close(VfsFile *file) {
     bool healthy = true;
     if (file->smb_file) healthy = smb2_close(file->connection.smb, file->smb_file) == 0;
     if (file->nfs_file) healthy = nfs_close(file->connection.nfs, file->nfs_file) == 0;
-    release(&file->connection, healthy && (file->smb_file || file->nfs_file));
+    release(&file->connection, healthy && (file->smb_file || file->nfs_file || file->missing));
     free(file);
 }
 

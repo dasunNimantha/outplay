@@ -52,7 +52,11 @@ int smb2_disconnect_share(struct smb2_context *smb) {
     CHECK(alive(smb)); /* a dead one would hang here */
     return 0;
 }
-const char *smb2_get_error(struct smb2_context *smb) { return (void)smb, "stand-in error"; }
+static bool g_open_found_nothing;
+const char *smb2_get_error(struct smb2_context *smb) {
+    (void)smb;
+    return g_open_found_nothing ? "Open failed with (0xc0000034) STATUS_OBJECT_NAME_NOT_FOUND." : "stand-in error";
+}
 
 struct smb2dir *smb2_opendir(struct smb2_context *smb, const char *path) {
     return alive(smb) && strcmp(path, "missing") != 0 ? calloc(1, sizeof(struct smb2dir)) : NULL;
@@ -67,8 +71,9 @@ struct smb2dirent *smb2_readdir(struct smb2_context *smb, struct smb2dir *dir) {
 void smb2_closedir(struct smb2_context *smb, struct smb2dir *dir) { (void)smb, free(dir); }
 
 struct smb2fh *smb2_open(struct smb2_context *smb, const char *path, int flags) {
-    (void)path, (void)flags;
-    return alive(smb) ? calloc(1, sizeof(struct smb2fh)) : NULL;
+    (void)flags;
+    g_open_found_nothing = alive(smb) && strcmp(path, "missing") == 0;
+    return alive(smb) && !g_open_found_nothing ? calloc(1, sizeof(struct smb2fh)) : NULL;
 }
 int smb2_fstat(struct smb2_context *smb, struct smb2fh *file, struct smb2_stat_64 *st) {
     (void)smb, (void)file;
@@ -136,6 +141,17 @@ int main(void) {
 
     g_logins = 0;
     CHECK(!lists(missing)); /* a real failure is tried once more, not for ever */
+    CHECK(g_logins == 1);
+
+    /* the server saying a file isn't there costs no new login, and keeps the connection */
+    CHECK(lists(root));
+    g_logins = 0;
+    int sessions = g_open_sessions;
+    CHECK(!vfs_open(missing, error, sizeof error));
+    CHECK(g_logins == 0 && g_open_sessions == sessions);
+    /* a dead connection still gets a new one before the answer counts */
+    g_restarts++;
+    CHECK(!vfs_open(missing, error, sizeof error));
     CHECK(g_logins == 1);
 
     /* a wrong password in the form is noticed, and doesn't replace the one that works */
