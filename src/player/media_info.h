@@ -31,6 +31,10 @@ char *build_load_payload(const LoadParams *params);
  * and XviD, MPEG-1/2, MJPEG), which the TV's media server plays from a file, demuxing and decoding
  * them itself. */
 bool media_server_video_codec(enum AVCodecID codec);
+/* Whether it plays the sound along with the picture: not DTS, TrueHD (silent) or WMA Pro (an error). */
+bool media_server_plays_audio(enum AVCodecID codec);
+/* Whether a VC-1 stream may hold interlaced pictures, by its sequence header (Advanced Profile extradata). */
+bool vc1_may_be_interlaced(const uint8_t *extradata, int size);
 /* Its decoders stall on mono MP2 sound above 192 kbit/s: the load never completes. MPEG doesn't allow it,
  * but FFmpeg's encoder makes it (384 kbit/s unless told otherwise). */
 bool media_server_refuses_audio(enum AVCodecID codec, int channels, int64_t bit_rate);

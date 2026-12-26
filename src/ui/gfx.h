@@ -64,15 +64,15 @@ void gfx_tex_update(Tex *t, int x, int y, int w, int h, const void *pixels);
 void gfx_tex_destroy(Tex *t);
 
 /* An 8-bit NV12 picture (tightly packed planes) drawn into the rect; luma NULL redraws the last one.
-   sd_colours: BT.601, else BT.709. */
-void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, bool sd_colours, float x, float y, float dw,
-                    float dh);
+   sd_colours: BT.601, else BT.709. interlaced: neighbouring lines are blended, so moving edges don't comb. */
+void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, bool sd_colours, bool interlaced, float x,
+                    float y, float dw, float dh);
 /* Whether pictures in GPU memory (dma-bufs) can be drawn without a copy; tried once. */
 bool gfx_video_import_supported(void);
 /* Draws the NV12 picture whose planes are at these offsets in the dma-buf `fd` (rows of w bytes)
    without copying it; false when it can't (draw it with gfx_video_nv12). Each frame's import is kept
    until gfx_video_forget. */
-bool gfx_video_nv12_buffer(int fd, size_t luma_offset, size_t chroma_offset, int w, int h, bool sd_colours, float x,
-                           float y, float dw, float dh);
+bool gfx_video_nv12_buffer(int fd, size_t luma_offset, size_t chroma_offset, int w, int h, bool sd_colours, bool interlaced,
+                           float x, float y, float dw, float dh);
 /* Lets go of the imported pictures: before the memory they are in is freed. */
 void gfx_video_forget(void);

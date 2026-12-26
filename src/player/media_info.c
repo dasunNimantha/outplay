@@ -129,6 +129,24 @@ bool media_server_video_codec(enum AVCodecID codec) {
     }
 }
 
+bool media_server_plays_audio(enum AVCodecID codec) {
+    switch (codec) {
+    case AV_CODEC_ID_DTS:
+    case AV_CODEC_ID_TRUEHD:
+    case AV_CODEC_ID_MLP:
+    case AV_CODEC_ID_WMAPRO:
+    case AV_CODEC_ID_WMALOSSLESS: return false;
+    default: return true;
+    }
+}
+
+bool vc1_may_be_interlaced(const uint8_t *extradata, int size) {
+    static const uint8_t SEQUENCE_HEADER[] = {0, 0, 1, 0x0f};
+    for (int i = 0; i + 10 <= size; i++) /* 41 bits of profile, rates and size come before the flag */
+        if (memcmp(extradata + i, SEQUENCE_HEADER, sizeof SEQUENCE_HEADER) == 0) return extradata[i + 9] & 0x40;
+    return false;
+}
+
 bool media_server_refuses_audio(enum AVCodecID codec, int channels, int64_t bit_rate) {
     return codec == AV_CODEC_ID_MP2 && channels == 1 && bit_rate > 192000;
 }

@@ -920,9 +920,9 @@ static void draw_software_video(void) {
     int buffer_fd;
     size_t luma_offset, chroma_offset;
     if (player_video_frame_buffer(g.player, &buffer_fd, &luma_offset, &chroma_offset) &&
-        gfx_video_nv12_buffer(buffer_fd, luma_offset, chroma_offset, width, height, g.status.sd_colours, r.x, r.y, r.w, r.h))
+        gfx_video_nv12_buffer(buffer_fd, luma_offset, chroma_offset, width, height, g.status.sd_colours, g.status.interlaced, r.x, r.y, r.w, r.h))
         return;
-    gfx_video_nv12(is_new ? luma : NULL, chroma, width, height, g.status.sd_colours, r.x, r.y, r.w, r.h);
+    gfx_video_nv12(is_new ? luma : NULL, chroma, width, height, g.status.sd_colours, g.status.interlaced, r.x, r.y, r.w, r.h);
 }
 
 /* ---- drawing */

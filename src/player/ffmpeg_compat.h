@@ -17,3 +17,10 @@
 #define PROFILE_AAC_HE FF_PROFILE_AAC_HE
 #define PROFILE_AAC_HE_V2 FF_PROFILE_AAC_HE_V2
 #endif
+
+/* FFmpeg 6.1 moved AVFrame.interlaced_frame into flags. */
+#ifdef AV_FRAME_FLAG_INTERLACED
+#define frame_is_interlaced(frame) (((frame)->flags & AV_FRAME_FLAG_INTERLACED) != 0)
+#else
+#define frame_is_interlaced(frame) ((frame)->interlaced_frame != 0)
+#endif

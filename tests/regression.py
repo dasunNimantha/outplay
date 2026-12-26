@@ -2,7 +2,7 @@
 """Plays generated clips of each supported kind through the real player (build-host/player_harness,
 against tests/fake_pipeline.c) and checks what it sends the TV and what it reports.
 
-    python3 tests/regression.py build-host/player_harness
+    python3 tests/regression.py build-host/player_harness [part ...]
 
 The clips are made with the ffmpeg command (the encoders Ubuntu's ffmpeg has). Exit code 77 (ctest's
 "skipped") when there is no ffmpeg."""
@@ -18,6 +18,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 SKIPPED = 77
 CLIP_SECONDS = 3
+PICTURES_IN_CLIP = CLIP_SECONDS * 25
 CLOCK_TOLERANCE_MS = 300
 STATE_ENDED, STATE_FAILED = 2, 3
 
@@ -38,6 +39,10 @@ CLIPS = {
     'xvid-bframes.avi': (VIDEO + SOUND_48K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-bf', '2', '-g', '300', '-c:a', 'ac3']),
     'xvid-mp2.avi': (VIDEO + SOUND_48K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-c:a', 'mp2', '-ac', '1', '-b:a', '384k']),
     'divx3.avi': (VIDEO + SOUND_44K, ['-c:v', 'msmpeg4', '-vtag', 'DIV3', '-c:a', 'libmp3lame']),
+    'wmv8.wmv': (VIDEO + SOUND_44K, ['-c:v', 'wmv2', '-c:a', 'wmav2', '-ac', '2']),
+    'wmv7.wmv': (VIDEO + SOUND_44K, ['-c:v', 'wmv1', '-c:a', 'wmav2', '-ac', '2']),
+    'flash.flv': (VIDEO + SOUND_44K, ['-c:v', 'flv', '-c:a', 'libmp3lame']),
+    'phone.3gp': (VIDEO + SOUND_48K, ['-vf', 'scale=352:288', '-c:v', 'h263', '-c:a', 'aac']),
     'dvd.mpg': (VIDEO + SOUND_48K, ['-c:v', 'mpeg2video', '-c:a', 'ac3']),
     'mjpeg.avi': (VIDEO + SOUND_44K, ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-c:a', 'pcm_s16le']),
     'mpeg1-mp2.mpg': (VIDEO + SOUND_44K, ['-c:v', 'mpeg1video', '-c:a', 'mp2', '-ac', '1', '-b:a', '384k']),
@@ -179,10 +184,241 @@ def check_clock(case, report, label):
     return clock
 
 
+def check_tv_routes(harness, folder, made, run):
+    # The hardware route: what the pipeline is told, and the audio it gets.
+    for name, video, audio in [('h264-aac.mkv', 'H264', 'AAC'), ('hevc-ac3.mkv', 'H265', 'AC3'),
+                               ('vp9-opus.webm', 'VP9', 'OPUS'), ('h264-mp3.mp4', 'H264', 'MP3')]:
+        if name in made:
+            case, report = run(name)
+            check_bufferstream(case, report, video, audio)
+
+    if 'h264-dts.mkv' in made:
+        case, report = run('h264-dts.mkv')
+        check_bufferstream(case, report, 'H264', 'AC3')
+        check(case, 'reencoded 1' in report['output'], 'DTS is re-encoded')
+        check(case, report['audio'][:2] == b'\x0b\x77', 'the audio fed is AC3 (sync word 0B77)')
+        gaps = [b - a for a, b in zip(report['pts'], report['pts'][1:])]
+        check(case, gaps and all(0 < gap <= 100_000_000 for gap in gaps), 'AC3 timestamps rise with no gap over 100 ms')
+
+    if 'h264-aac.mkv' in made:
+        with open(os.path.join(folder, 'h264-aac.en.srt'), 'w') as f:
+            f.write(SUBTITLES)
+        case, report = run('h264-aac.mkv', 'subtitle file')
+        check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
+        check(case, '1.000-2.000 s Hello' in report['output'], 'queues its line at 1-2 s')
+
+    if 'song.mp3' in made:
+        case, report = run('song.mp3')
+        check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+        check(case, 'decoded by Outplay' in report['output'], 'music is decoded in the app')
+
+    if 'h264-aac.mkv' in made:
+        case, report = run('h264-aac.mkv', 'no picture', FAKE_PIPELINE_NO_PICTURE=1)
+        check(case, report.get('state') == STATE_FAILED and 'no picture' in report.get('error', ''),
+              f"a silent decoder is reported ({report.get('error')})")
+
+    # The media server route: older formats in local files.
+    for name, video in [('xvid.avi', 'MPEG-4'), ('dvd.mpg', 'MPEG-2'), ('mjpeg.avi', 'MJPEG'),
+                        ('mpeg2-mp2.mpg', 'MPEG-2'), ('mpeg1-mono.mpg', 'MPEG-1')]:
+        if name in made:
+            case, report = run(name)
+            check_media_server(case, report, video)
+            check_clock(case, report, 'after start')
+
+    # From a DLNA server it opens the address itself; MPEG-4 is decoded here instead.
+    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=folder))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name, video in [('dvd.mpg', 'MPEG-2'), ('mjpeg.avi', 'MJPEG'), ('xvid.avi', 'MPEG-4')]:
+        if name in made:
+            case = f'{name} from a server'
+            print(case)
+            report = play(harness, folder, f'http://127.0.0.1:{server.server_port}/{name}', case.replace(' ', '-'))
+            if video == 'MPEG-4':
+                check(case, report.get('state') == STATE_ENDED and report['payload'] is None, 'decoded here, to the end')
+            else:
+                check_media_server(case, report, video, 'http://')
+    server.shutdown()
+
+    if 'xvid.avi' in made:
+        odd_folder = os.path.join(folder, 'Old films')
+        os.makedirs(odd_folder, exist_ok=True)
+        odd_path = os.path.join(odd_folder, 'Ça va #1.avi')
+        shutil.copy(os.path.join(folder, 'xvid.avi'), odd_path)
+        print('odd file name')
+        report = play(harness, folder, odd_path, 'odd-name')
+        uri = (report['payload'] or {'args': ['']})['args'][0]
+        check('odd file name', uri.endswith('/Old%20films/%C3%87a%20va%20%231.avi'), f'URI percent-encoded: {uri}')
+        check('odd file name', report.get('state') == STATE_ENDED, 'plays to the end')
+
+        case, report = run('xvid.avi', 'resume', HARNESS_START_MS=1500)
+        clock = check_clock(case, report, 'after start')
+        check(case, clock is not None and clock[1] >= 1500, 'starts at the resume point')
+
+        case, report = run('xvid.avi', 'seek', HARNESS_SEEK_TO_MS=2000)
+        clock = check_clock(case, report, 'after seek')
+        check(case, clock is not None and clock[1] >= 2000, 'the seek moved playback')
+
+        with open(os.path.join(folder, 'xvid.en.srt'), 'w') as f:
+            f.write(SUBTITLES)
+        case, report = run('xvid.avi', 'media server subtitle file')
+        check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
+
+    if 'mpeg4-tracks.mkv' in made:
+        with open(os.path.join(folder, 'mpeg4-tracks.en.srt'), 'w') as f:
+            f.write(SUBTITLES)
+        case, report = run('mpeg4-tracks.mkv', 'media server tracks')
+        check(case, report.get('audio_tracks') == 1, f"offers only the first sound track ({report.get('audio_tracks')})")
+        subtitle_lines = [line for line in report['lines'] if line.startswith('subtitle track')]
+        check(case, len(subtitle_lines) == 1 and 'file' in subtitle_lines[0], f'offers only the subtitle file: {subtitle_lines}')
+        check(case, subtitle_lines and '(shown)' in subtitle_lines[0], 'shows it in place of the track in the file')
+
+
+def check_high10(harness, folder, made, run):
+    # Video decoded in software (10-bit H.264): every picture shown, the clock with the sound.
+    for name in ('hi10p.mkv', 'hi10p-silent.mkv'):
+        if name in made:
+            case, report = run(name)
+            check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
+            check(case, report['payload'] is None, 'the TV pipeline is not used')
+            check(case, report.get('pictures', 0) >= PICTURES_IN_CLIP * 0.9,
+                  f"shows the pictures ({report.get('pictures')} of {PICTURES_IN_CLIP})")
+            clock = report.get('clocks', {}).get('after start')
+            check(case, clock is not None and abs(clock[0] - 600) <= CLOCK_TOLERANCE_MS, f'the clock runs from the start: {clock}')
+
+    if 'hi10p.mkv' in made:
+        # it lands on the keyframe at or before the target: up to a second early in these clips
+        def landed_near(clock, target_ms):
+            return clock is not None and target_ms - 1000 + 600 - CLOCK_TOLERANCE_MS <= clock[0] <= target_ms + 600 + CLOCK_TOLERANCE_MS
+
+        case, report = run('hi10p.mkv', 'software video resume', HARNESS_START_MS=1500)
+        clock = report.get('clocks', {}).get('after start')
+        check(case, landed_near(clock, 1500), f'starts at the resume point: {clock}')
+        check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+
+        # The decoder helper (outplay-vdec, next to the harness) and FFmpeg in this process give the
+        # same pictures; without the helper, or when it dies part-way, playback goes on.
+        case, through_helper = run('hi10p.mkv', 'software video through the helper')
+        check(case, 'decoding in the decoder helper' in through_helper['log'], 'the helper decodes')
+        case, report = run('hi10p.mkv', 'software video in this process', OUTPLAY_VIDEO_HELPER='none')
+        check(case, 'decoding in this process' in report['log'], 'decodes in this process')
+        check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+        check(case, report.get('last_picture') == through_helper.get('last_picture'),
+              f"the same last picture as the helper's ({report.get('last_picture')}, {through_helper.get('last_picture')})")
+        case, report = run('hi10p.mkv', 'software video helper missing', OUTPLAY_VIDEO_HELPER=os.path.join(folder, 'no-such-helper'))
+        check(case, 'decoding in this process' in report['log'], 'decodes in this process')
+        check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+        # a helper that starts and exits at once: what a 64-bit helper does on a 32-bit kernel
+        case, report = run('hi10p.mkv', 'software video helper exits at once', OUTPLAY_VIDEO_HELPER=shutil.which('false') or '/bin/false')
+        check(case, "didn't open the stream" in report['log'], 'the helper is given up on')
+        check(case, 'decoding in this process' in report['log'], 'decodes in this process')
+        check(case, report.get('state') == STATE_ENDED, 'plays to the end')
+        case, report = run('hi10p.mkv', 'software video helper dies', OUTPLAY_VDEC_DIE_AFTER=40)
+        check(case, 'killed by signal' in report['log'], 'the helper died part-way')
+        check(case, 'co located POCs unavailable' not in report['log'] and 'decode_slice_header error' not in report['log'],
+              'nothing from the middle of a GOP reaches the new decoder')
+        check(case, report.get('state') == STATE_ENDED, f"plays on to the end (state {report.get('state')})")
+        check(case, report.get('pictures', 0) >= PICTURES_IN_CLIP * 0.9, f"shows the pictures ({report.get('pictures')})")
+        check(case, report.get('last_picture') == through_helper.get('last_picture'), 'the same last picture')
+
+        case, report = run('hi10p.mkv', 'software video seek', HARNESS_SEEK_TO_MS=2000)
+        clock = report.get('clocks', {}).get('after seek')
+        check(case, landed_near(clock, 2000), f'the seek moved playback: {clock}')
+
+        with open(os.path.join(folder, 'hi10p.en.srt'), 'w') as f:
+            f.write(SUBTITLES)
+        case, report = run('hi10p.mkv', 'software video subtitle file')
+        check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
+
+
+def check_decoded_here_routes(harness, folder, made, run):
+    # MPEG-4 the TV's media server can't open: anything but a plain path (a DLNA server, a share read by
+    # Outplay), or a kind it refuses.
+    def check_decoded_here(case, report):
+        check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
+        check(case, report['payload'] is None, 'the TV pipeline is not used')
+        check(case, 'decoding in this process' in report['log'], 'decodes in this process')
+
+    for name in ('xvid-bframes.avi', 'mpeg4-tracks.mkv'):
+        if name not in made:
+            continue
+        not_a_plain_path = 'file:' + os.path.join(folder, name)
+
+        def play_remote(what, **env):
+            case = f'{name} {what}'
+            print(case)
+            return case, play(harness, folder, not_a_plain_path, case.replace(' ', '-'), **env)
+
+        case, report = play_remote('not a local file')
+        check_decoded_here(case, report)
+        check(case, report.get('pictures', 0) >= PICTURES_IN_CLIP * 0.9,
+              f"shows the pictures ({report.get('pictures')} of {PICTURES_IN_CLIP})")
+        clock = report.get('clocks', {}).get('after start')
+        check(case, clock is not None and abs(clock[0] - 600) <= CLOCK_TOLERANCE_MS, f'the clock runs from the start: {clock}')
+        case, report = play_remote('not a local file, resume', HARNESS_START_MS=1500)
+        check_decoded_here(case, report)
+        clock = report.get('clocks', {}).get('after start')
+        check(case, clock is not None and 1500 <= clock[0] <= 2100 + CLOCK_TOLERANCE_MS, f'starts at the resume point: {clock}')
+        check(case, 0 < report.get('pictures', 0) <= 40, f"shows no picture from before it ({report.get('pictures')})")
+        case, report = play_remote('not a local file, seek', HARNESS_SEEK_TO_MS=1800)
+        clock = report.get('clocks', {}).get('after seek')
+        check(case, clock is not None and 1800 <= clock[0] <= 2400 + CLOCK_TOLERANCE_MS, f'the seek lands on its target: {clock}')
+
+    for name, video in [('xvid-mp2.avi', 'MPEG-4'), ('divx3.avi', 'DivX 3'), ('wmv8.wmv', 'WMV'), ('wmv7.wmv', 'WMV'),
+                        ('flash.flv', 'H.263'), ('phone.3gp', 'H.263')]:
+        if name in made:
+            case, report = run(name)
+            check_decoded_here(case, report)
+            check(case, report.get('video') == video, f"named {report.get('video')}")
+
+
+def check_track_choices(harness, folder, made, run):
+    if 'languages.mkv' in made:
+        def shown_subtitle(report):
+            return next((line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line), None)
+
+        case, report = run('languages.mkv', 'no preferred languages')
+        check(case, 'English' in report.get('audio_playing', ''), f"the file's first sound track ({report.get('audio_playing')})")
+        check(case, 'English' in (shown_subtitle(report) or ''), f"the file's first subtitles ({shown_subtitle(report)})")
+        case, report = run('languages.mkv', 'preferred languages', HARNESS_AUDIO_LANGUAGE='jpn', HARNESS_SUBTITLE_LANGUAGE='spa')
+        check(case, 'Japanese' in report.get('audio_playing', ''), f"Japanese sound ({report.get('audio_playing')})")
+        check(case, 'Spanish' in (shown_subtitle(report) or ''), f'Spanish subtitles ({shown_subtitle(report)})')
+        case, report = run('languages.mkv', 'preferred languages the file lacks', HARNESS_AUDIO_LANGUAGE='kor', HARNESS_SUBTITLE_LANGUAGE='fre')
+        check(case, 'English' in report.get('audio_playing', ''), f"the file's choice instead ({report.get('audio_playing')})")
+        check(case, 'English' in (shown_subtitle(report) or ''), f"the file's choice instead ({shown_subtitle(report)})")
+
+    if 'forced.mkv' in made:
+        case, report = run('forced.mkv', 'subtitles off keeps forced lines', HARNESS_SUBTITLE_LANGUAGE='off')
+        shown = [line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line]
+        check(case, len(shown) == 1 and 'subtitle track 1' in shown[0], f'only the forced track shows ({shown})')
+
+    if 'forced-dubs.mkv' in made:
+        for case_name, settings, expected in (
+                ('forced lines for other dubs are skipped', {}, 3),
+                ('forced lines for the dub that plays', {'HARNESS_AUDIO_LANGUAGE': 'spa'}, 1),
+                ('no subtitles in the language that plays', {'HARNESS_AUDIO_LANGUAGE': 'kor'}, 2),
+                ('subtitles off, forced lines only for other dubs', {'HARNESS_SUBTITLE_LANGUAGE': 'off'}, None)):
+            case, report = run('forced-dubs.mkv', case_name, **settings)
+            shown = [line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line]
+            right = not shown if expected is None else len(shown) == 1 and f'subtitle track {expected} ' in shown[0]
+            check(case, right, f'expected track {expected}, got {shown}')
+
+    if 'mpeg1-mp2.mpg' in made:
+        case, report = run('mpeg1-mp2.mpg')
+        check(case, report.get('state') == STATE_FAILED and 'MP2' in report.get('error', ''),
+              f"mono MP2 sound above 192 kbit/s is refused with a reason ({report.get('error')})")
+        check(case, report['payload'] is None, 'nothing is loaded')
+
+
+# Each can run on its own, side by side with the others (ctest does).
+PARTS = {'tv-routes': check_tv_routes, 'high10': check_high10, 'decoded-here': check_decoded_here_routes,
+         'track-choices': check_track_choices}
+
+
 def main():
     if len(sys.argv) < 2 or not os.access(sys.argv[1], os.X_OK):
-        print('usage: regression.py path/to/player_harness')
+        print('usage: regression.py path/to/player_harness [part ...]')
         return SKIPPED
+    names = sys.argv[2:] or list(PARTS)
     harness = os.path.abspath(sys.argv[1])
     ffmpeg = shutil.which('ffmpeg')
     if not ffmpeg:
@@ -197,222 +433,8 @@ def main():
             print(f'{case}')
             return case, play(harness, folder, os.path.join(folder, name), case, **env)
 
-        # The hardware route: what the pipeline is told, and the audio it gets.
-        for name, video, audio in [('h264-aac.mkv', 'H264', 'AAC'), ('hevc-ac3.mkv', 'H265', 'AC3'),
-                                   ('vp9-opus.webm', 'VP9', 'OPUS'), ('h264-mp3.mp4', 'H264', 'MP3')]:
-            if name in made:
-                case, report = run(name)
-                check_bufferstream(case, report, video, audio)
-
-        if 'h264-dts.mkv' in made:
-            case, report = run('h264-dts.mkv')
-            check_bufferstream(case, report, 'H264', 'AC3')
-            check(case, 'reencoded 1' in report['output'], 'DTS is re-encoded')
-            check(case, report['audio'][:2] == b'\x0b\x77', 'the audio fed is AC3 (sync word 0B77)')
-            gaps = [b - a for a, b in zip(report['pts'], report['pts'][1:])]
-            check(case, gaps and all(0 < gap <= 100_000_000 for gap in gaps), 'AC3 timestamps rise with no gap over 100 ms')
-
-        if 'h264-aac.mkv' in made:
-            with open(os.path.join(folder, 'h264-aac.en.srt'), 'w') as f:
-                f.write(SUBTITLES)
-            case, report = run('h264-aac.mkv', 'subtitle file')
-            check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
-            check(case, '1.000-2.000 s Hello' in report['output'], 'queues its line at 1-2 s')
-
-        if 'song.mp3' in made:
-            case, report = run('song.mp3')
-            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
-            check(case, 'decoded by Outplay' in report['output'], 'music is decoded in the app')
-
-        if 'h264-aac.mkv' in made:
-            case, report = run('h264-aac.mkv', 'no picture', FAKE_PIPELINE_NO_PICTURE=1)
-            check(case, report.get('state') == STATE_FAILED and 'no picture' in report.get('error', ''),
-                  f"a silent decoder is reported ({report.get('error')})")
-
-        # The media server route: older formats in local files.
-        for name, video in [('xvid.avi', 'MPEG-4'), ('dvd.mpg', 'MPEG-2'), ('mjpeg.avi', 'MJPEG'),
-                            ('mpeg2-mp2.mpg', 'MPEG-2'), ('mpeg1-mono.mpg', 'MPEG-1')]:
-            if name in made:
-                case, report = run(name)
-                check_media_server(case, report, video)
-                check_clock(case, report, 'after start')
-
-        # From a DLNA server it opens the address itself; MPEG-4 is decoded here instead.
-        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=folder))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        for name, video in [('dvd.mpg', 'MPEG-2'), ('mjpeg.avi', 'MJPEG'), ('xvid.avi', 'MPEG-4')]:
-            if name in made:
-                case = f'{name} from a server'
-                print(case)
-                report = play(harness, folder, f'http://127.0.0.1:{server.server_port}/{name}', case.replace(' ', '-'))
-                if video == 'MPEG-4':
-                    check(case, report.get('state') == STATE_ENDED and report['payload'] is None, 'decoded here, to the end')
-                else:
-                    check_media_server(case, report, video, 'http://')
-        server.shutdown()
-
-        if 'xvid.avi' in made:
-            odd_folder = os.path.join(folder, 'Old films')
-            os.makedirs(odd_folder, exist_ok=True)
-            odd_path = os.path.join(odd_folder, 'Ça va #1.avi')
-            shutil.copy(os.path.join(folder, 'xvid.avi'), odd_path)
-            print('odd file name')
-            report = play(harness, folder, odd_path, 'odd-name')
-            uri = (report['payload'] or {'args': ['']})['args'][0]
-            check('odd file name', uri.endswith('/Old%20films/%C3%87a%20va%20%231.avi'), f'URI percent-encoded: {uri}')
-            check('odd file name', report.get('state') == STATE_ENDED, 'plays to the end')
-
-            case, report = run('xvid.avi', 'resume', HARNESS_START_MS=1500)
-            clock = check_clock(case, report, 'after start')
-            check(case, clock is not None and clock[1] >= 1500, 'starts at the resume point')
-
-            case, report = run('xvid.avi', 'seek', HARNESS_SEEK_TO_MS=2000)
-            clock = check_clock(case, report, 'after seek')
-            check(case, clock is not None and clock[1] >= 2000, 'the seek moved playback')
-
-            with open(os.path.join(folder, 'xvid.en.srt'), 'w') as f:
-                f.write(SUBTITLES)
-            case, report = run('xvid.avi', 'media server subtitle file')
-            check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
-
-        if 'mpeg4-tracks.mkv' in made:
-            with open(os.path.join(folder, 'mpeg4-tracks.en.srt'), 'w') as f:
-                f.write(SUBTITLES)
-            case, report = run('mpeg4-tracks.mkv', 'media server tracks')
-            check(case, report.get('audio_tracks') == 1, f"offers only the first sound track ({report.get('audio_tracks')})")
-            subtitle_lines = [line for line in report['lines'] if line.startswith('subtitle track')]
-            check(case, len(subtitle_lines) == 1 and 'file' in subtitle_lines[0], f'offers only the subtitle file: {subtitle_lines}')
-            check(case, subtitle_lines and '(shown)' in subtitle_lines[0], 'shows it in place of the track in the file')
-
-        # Video decoded in software (10-bit H.264): every picture shown, the clock with the sound.
-        pictures_in_clip = CLIP_SECONDS * 25
-        for name in ('hi10p.mkv', 'hi10p-silent.mkv'):
-            if name in made:
-                case, report = run(name)
-                check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
-                check(case, report['payload'] is None, 'the TV pipeline is not used')
-                check(case, report.get('pictures', 0) >= pictures_in_clip * 0.9,
-                      f"shows the pictures ({report.get('pictures')} of {pictures_in_clip})")
-                clock = report.get('clocks', {}).get('after start')
-                check(case, clock is not None and abs(clock[0] - 600) <= CLOCK_TOLERANCE_MS, f'the clock runs from the start: {clock}')
-
-        if 'hi10p.mkv' in made:
-            # it lands on the keyframe at or before the target: up to a second early in these clips
-            def landed_near(clock, target_ms):
-                return clock is not None and target_ms - 1000 + 600 - CLOCK_TOLERANCE_MS <= clock[0] <= target_ms + 600 + CLOCK_TOLERANCE_MS
-
-            case, report = run('hi10p.mkv', 'software video resume', HARNESS_START_MS=1500)
-            clock = report.get('clocks', {}).get('after start')
-            check(case, landed_near(clock, 1500), f'starts at the resume point: {clock}')
-            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
-
-            # The decoder helper (outplay-vdec, next to the harness) and FFmpeg in this process give the
-            # same pictures; without the helper, or when it dies part-way, playback goes on.
-            case, through_helper = run('hi10p.mkv', 'software video through the helper')
-            check(case, 'decoding in the decoder helper' in through_helper['log'], 'the helper decodes')
-            case, report = run('hi10p.mkv', 'software video in this process', OUTPLAY_VIDEO_HELPER='none')
-            check(case, 'decoding in this process' in report['log'], 'decodes in this process')
-            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
-            check(case, report.get('last_picture') == through_helper.get('last_picture'),
-                  f"the same last picture as the helper's ({report.get('last_picture')}, {through_helper.get('last_picture')})")
-            case, report = run('hi10p.mkv', 'software video helper missing', OUTPLAY_VIDEO_HELPER=os.path.join(folder, 'no-such-helper'))
-            check(case, 'decoding in this process' in report['log'], 'decodes in this process')
-            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
-            # a helper that starts and exits at once: what a 64-bit helper does on a 32-bit kernel
-            case, report = run('hi10p.mkv', 'software video helper exits at once', OUTPLAY_VIDEO_HELPER=shutil.which('false') or '/bin/false')
-            check(case, "didn't open the stream" in report['log'], 'the helper is given up on')
-            check(case, 'decoding in this process' in report['log'], 'decodes in this process')
-            check(case, report.get('state') == STATE_ENDED, 'plays to the end')
-            case, report = run('hi10p.mkv', 'software video helper dies', OUTPLAY_VDEC_DIE_AFTER=40)
-            check(case, 'killed by signal' in report['log'], 'the helper died part-way')
-            check(case, 'co located POCs unavailable' not in report['log'] and 'decode_slice_header error' not in report['log'],
-                  'nothing from the middle of a GOP reaches the new decoder')
-            check(case, report.get('state') == STATE_ENDED, f"plays on to the end (state {report.get('state')})")
-            check(case, report.get('pictures', 0) >= pictures_in_clip * 0.9, f"shows the pictures ({report.get('pictures')})")
-            check(case, report.get('last_picture') == through_helper.get('last_picture'), 'the same last picture')
-
-            case, report = run('hi10p.mkv', 'software video seek', HARNESS_SEEK_TO_MS=2000)
-            clock = report.get('clocks', {}).get('after seek')
-            check(case, landed_near(clock, 2000), f'the seek moved playback: {clock}')
-
-            with open(os.path.join(folder, 'hi10p.en.srt'), 'w') as f:
-                f.write(SUBTITLES)
-            case, report = run('hi10p.mkv', 'software video subtitle file')
-            check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
-
-        # MPEG-4 the TV's media server can't open: anything but a plain path (a DLNA server, a share read by
-        # Outplay), or a kind it refuses.
-        def check_decoded_here(case, report):
-            check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
-            check(case, report['payload'] is None, 'the TV pipeline is not used')
-            check(case, 'decoding in this process' in report['log'], 'decodes in this process')
-
-        for name in ('xvid-bframes.avi', 'mpeg4-tracks.mkv'):
-            if name not in made:
-                continue
-            not_a_plain_path = 'file:' + os.path.join(folder, name)
-
-            def play_remote(what, **env):
-                case = f'{name} {what}'
-                print(case)
-                return case, play(harness, folder, not_a_plain_path, case.replace(' ', '-'), **env)
-
-            case, report = play_remote('not a local file')
-            check_decoded_here(case, report)
-            check(case, report.get('pictures', 0) >= pictures_in_clip * 0.9,
-                  f"shows the pictures ({report.get('pictures')} of {pictures_in_clip})")
-            clock = report.get('clocks', {}).get('after start')
-            check(case, clock is not None and abs(clock[0] - 600) <= CLOCK_TOLERANCE_MS, f'the clock runs from the start: {clock}')
-            case, report = play_remote('not a local file, resume', HARNESS_START_MS=1500)
-            check_decoded_here(case, report)
-            clock = report.get('clocks', {}).get('after start')
-            check(case, clock is not None and 1500 <= clock[0] <= 2100 + CLOCK_TOLERANCE_MS, f'starts at the resume point: {clock}')
-            check(case, 0 < report.get('pictures', 0) <= 40, f"shows no picture from before it ({report.get('pictures')})")
-            case, report = play_remote('not a local file, seek', HARNESS_SEEK_TO_MS=1800)
-            clock = report.get('clocks', {}).get('after seek')
-            check(case, clock is not None and 1800 <= clock[0] <= 2400 + CLOCK_TOLERANCE_MS, f'the seek lands on its target: {clock}')
-
-        for name in ('xvid-mp2.avi', 'divx3.avi'):
-            if name in made:
-                case, report = run(name)
-                check_decoded_here(case, report)
-                check(case, report.get('video') == ('DivX 3' if name == 'divx3.avi' else 'MPEG-4'), f"named {report.get('video')}")
-
-        if 'languages.mkv' in made:
-            def shown_subtitle(report):
-                return next((line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line), None)
-
-            case, report = run('languages.mkv', 'no preferred languages')
-            check(case, 'English' in report.get('audio_playing', ''), f"the file's first sound track ({report.get('audio_playing')})")
-            check(case, 'English' in (shown_subtitle(report) or ''), f"the file's first subtitles ({shown_subtitle(report)})")
-            case, report = run('languages.mkv', 'preferred languages', HARNESS_AUDIO_LANGUAGE='jpn', HARNESS_SUBTITLE_LANGUAGE='spa')
-            check(case, 'Japanese' in report.get('audio_playing', ''), f"Japanese sound ({report.get('audio_playing')})")
-            check(case, 'Spanish' in (shown_subtitle(report) or ''), f'Spanish subtitles ({shown_subtitle(report)})')
-            case, report = run('languages.mkv', 'preferred languages the file lacks', HARNESS_AUDIO_LANGUAGE='kor', HARNESS_SUBTITLE_LANGUAGE='fre')
-            check(case, 'English' in report.get('audio_playing', ''), f"the file's choice instead ({report.get('audio_playing')})")
-            check(case, 'English' in (shown_subtitle(report) or ''), f"the file's choice instead ({shown_subtitle(report)})")
-
-        if 'forced.mkv' in made:
-            case, report = run('forced.mkv', 'subtitles off keeps forced lines', HARNESS_SUBTITLE_LANGUAGE='off')
-            shown = [line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line]
-            check(case, len(shown) == 1 and 'subtitle track 1' in shown[0], f'only the forced track shows ({shown})')
-
-        if 'forced-dubs.mkv' in made:
-            for case_name, settings, expected in (
-                    ('forced lines for other dubs are skipped', {}, 3),
-                    ('forced lines for the dub that plays', {'HARNESS_AUDIO_LANGUAGE': 'spa'}, 1),
-                    ('no subtitles in the language that plays', {'HARNESS_AUDIO_LANGUAGE': 'kor'}, 2),
-                    ('subtitles off, forced lines only for other dubs', {'HARNESS_SUBTITLE_LANGUAGE': 'off'}, None)):
-                case, report = run('forced-dubs.mkv', case_name, **settings)
-                shown = [line for line in report['lines'] if line.startswith('subtitle track') and '(shown)' in line]
-                right = not shown if expected is None else len(shown) == 1 and f'subtitle track {expected} ' in shown[0]
-                check(case, right, f'expected track {expected}, got {shown}')
-
-        if 'mpeg1-mp2.mpg' in made:
-            case, report = run('mpeg1-mp2.mpg')
-            check(case, report.get('state') == STATE_FAILED and 'MP2' in report.get('error', ''),
-                  f"mono MP2 sound above 192 kbit/s is refused with a reason ({report.get('error')})")
-            check(case, report['payload'] is None, 'nothing is loaded')
+        for name in names:
+            PARTS[name](harness, folder, made, run)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 

@@ -108,6 +108,13 @@ static void test_media_server_route(void) {
     CHECK(!media_server_refuses_audio(AV_CODEC_ID_MP2, 1, 192000));
     CHECK(!media_server_refuses_audio(AV_CODEC_ID_MP2, 2, 384000));
     CHECK(!media_server_refuses_audio(AV_CODEC_ID_MP3, 1, 320000));
+    CHECK(media_server_plays_audio(AV_CODEC_ID_AC3) && !media_server_plays_audio(AV_CODEC_ID_DTS));
+    /* a 1440x576 film, and the same header with the interlace flag */
+    uint8_t vc1_header[] = {0x25, 0, 0, 1, 0x0f, 0xd3, 0xfe, 0x2c, 0xf1, 0x1f, 0x8a, 0x1f};
+    CHECK(!vc1_may_be_interlaced(vc1_header, sizeof vc1_header));
+    vc1_header[10] |= 0x40;
+    CHECK(vc1_may_be_interlaced(vc1_header, sizeof vc1_header));
+    CHECK(!vc1_may_be_interlaced(vc1_header, 10));
     char *uri = file_uri("/tmp/usb/sda1/Old films/Ça va (1999) #2.avi");
     CHECK(strcmp(uri, "file:///tmp/usb/sda1/Old%20films/%C3%87a%20va%20%281999%29%20%232.avi") == 0);
     char *payload = build_file_load_payload(uri, "com.dasun.outplay", "_Window_Id_3");

@@ -68,6 +68,7 @@ typedef struct {
     AVChannelLayout resampler_layout;
     int resampler_format, resampler_rate;
     int out_rate, out_channels;
+    int64_t next_pts_ns; /* where the last decoded frame ended: WMA packets hold several, only the first with a time */
     uint8_t *pcm;
     int pcm_capacity; /* bytes */
     /* re-encoding to AC3: decoded frames gather in the fifo until there is a whole AC3 frame */
@@ -170,6 +171,7 @@ struct Player {
     int64_t pending_seek_check_ns; /* target of the last seek, until its first video packet */
     bool eos_pushed;
     SoftwareVideo soft_video;
+    bool interlaced; /* VC-1 with interlaced pictures */
     ShareRelay *relay; /* the file, for the media server, when it is on a share it can't read */
     bool through_media_server; /* the TV opens and demuxes the file itself: nothing is fed */
     int64_t media_server_report_base_ns; /* its time reports count from the last seek: its target */
@@ -285,6 +287,12 @@ static const char *format_name(enum AVCodecID codec) {
     case AV_CODEC_ID_MSMPEG4V1:
     case AV_CODEC_ID_MSMPEG4V2:
     case AV_CODEC_ID_MSMPEG4V3: return "DivX 3";
+    case AV_CODEC_ID_WMV1:
+    case AV_CODEC_ID_WMV2:
+    case AV_CODEC_ID_WMV3: return "WMV";
+    case AV_CODEC_ID_VC1: return "VC-1";
+    case AV_CODEC_ID_FLV1: return "Sorenson H.263";
+    case AV_CODEC_ID_H263: return "H.263";
     case AV_CODEC_ID_MPEG1VIDEO: return "MPEG-1";
     case AV_CODEC_ID_MPEG2VIDEO: return "MPEG-2";
     case AV_CODEC_ID_MJPEG: return "Motion JPEG";
@@ -553,6 +561,19 @@ static void restart_ac3_encoder(SoftwareAudio *sa) {
 
 /* surround: keep more than two channels, re-encoded to AC3 for the TV's decoder; otherwise (and for
    music, which plays through SDL) the sound becomes stereo PCM. */
+static int64_t sound_frame_pts_ns(SoftwareAudio *sa, const AVFrame *frame, const AVPacket *pkt, const AVStream *stream) {
+    int64_t pts = to_ns(frame->best_effort_timestamp, stream->time_base);
+    if (pts == NO_PTS) pts = sa->next_pts_ns;
+    if (pts == NO_PTS && pkt) pts = packet_pts_ns(pkt, stream); /* WMA Pro's first frame of all has no time either */
+    if (pts != NO_PTS && frame->sample_rate > 0) sa->next_pts_ns = pts + (int64_t)frame->nb_samples * NS_PER_SEC / frame->sample_rate;
+    return pts;
+}
+
+static void flush_software_audio(SoftwareAudio *sa) {
+    if (sa->decoder) avcodec_flush_buffers(sa->decoder);
+    sa->next_pts_ns = NO_PTS;
+}
+
 static bool open_software_audio(Player *p, bool surround) {
     SoftwareAudio *sa = &p->soft_audio;
     const AVCodec *codec = avcodec_find_decoder(p->audio->codecpar->codec_id);
@@ -564,6 +585,7 @@ static bool open_software_audio(Player *p, bool surround) {
     int in_rate = sa->decoder->sample_rate;
     sa->out_rate = in_rate == 44100 || in_rate == 48000 ? in_rate : 48000;
     sa->out_channels = 2;
+    sa->next_pts_ns = NO_PTS;
     if (surround && sa->decoder->ch_layout.nb_channels > 2 && !open_ac3_encoder(sa))
         LOGI(TAG, "no AC3 encoder: %d-channel sound goes out as stereo", sa->decoder->ch_layout.nb_channels);
     return true;
@@ -807,6 +829,7 @@ static int video_bit_depth(const AVCodecParameters *par) {
     const uint8_t *header = par->extradata;
     if (par->codec_id == AV_CODEC_ID_HEVC && par->extradata_size > 22 && header[0] == 1) return 8 + (header[21] & 7);
     if (par->codec_id == AV_CODEC_ID_H264 && par->extradata_size > 1 && header[0] == 1 && header[1] == 110) return 10;
+    if (par->codec_id == AV_CODEC_ID_VC1) return 8; /* its Advanced Profile has VP9_3's number */
     if (par->profile == PROFILE_HEVC_MAIN_10 || par->profile == PROFILE_VP9_2 || par->profile == PROFILE_VP9_3) return 10;
     return 8;
 }
@@ -839,7 +862,9 @@ static void describe_video(Player *p) {
                          {AV_CODEC_ID_MPEG4, "MPEG-4"}, {AV_CODEC_ID_MPEG2VIDEO, "MPEG-2"},
                          {AV_CODEC_ID_MPEG1VIDEO, "MPEG-1"}, {AV_CODEC_ID_MJPEG, "MJPEG"},
                          {AV_CODEC_ID_MSMPEG4V1, "DivX 3"}, {AV_CODEC_ID_MSMPEG4V2, "DivX 3"},
-                         {AV_CODEC_ID_MSMPEG4V3, "DivX 3"}};
+                         {AV_CODEC_ID_MSMPEG4V3, "DivX 3"},
+                         {AV_CODEC_ID_WMV1, "WMV"}, {AV_CODEC_ID_WMV2, "WMV"}, {AV_CODEC_ID_WMV3, "WMV"},
+                         {AV_CODEC_ID_VC1, "VC-1"}, {AV_CODEC_ID_FLV1, "H.263"}, {AV_CODEC_ID_H263, "H.263"}};
     snprintf(s->video_format, sizeof s->video_format, "%s", avcodec_get_name(v->codec_id));
     for (size_t i = 0; i < ARRAY_LEN(VIDEO_FORMATS); i++)
         if (VIDEO_FORMATS[i].codec == v->codec_id) snprintf(s->video_format, sizeof s->video_format, "%s", VIDEO_FORMATS[i].name);
@@ -1012,7 +1037,7 @@ static bool feed_software_audio(Player *p, AVPacket *pkt) {
     AVFrame *frame = av_frame_alloc();
     bool ok = true;
     while (ok && avcodec_receive_frame(sa->decoder, frame) == 0) {
-        int64_t pts = to_ns(frame->best_effort_timestamp, p->audio->time_base);
+        int64_t pts = sound_frame_pts_ns(sa, frame, pkt, p->audio);
         if (pts != NO_PTS && pts >= p->audio_floor_pts_ns && ensure_resampler(sa, frame) && sa->encoder) {
             ok = feed_reencoded_audio(p, frame, pts);
         } else if (pts != NO_PTS && pts >= p->audio_floor_pts_ns && ensure_resampler(sa, frame)) {
@@ -1444,7 +1469,7 @@ static void do_seek(Player *p) {
     if (av_seek_frame(p->format, -1, target_us, AVSEEK_FLAG_BACKWARD) < 0) LOGI(TAG, "seek failed");
     if (p->format->pb) p->format->pb->error = 0; /* an interrupted read leaves its error behind */
     if (p->annexb) av_bsf_flush(p->annexb);
-    if (p->soft_audio.decoder) avcodec_flush_buffers(p->soft_audio.decoder);
+    flush_software_audio(&p->soft_audio);
     if (p->soft_audio.resampler) swr_init(p->soft_audio.resampler);
     if (p->soft_audio.encoder) restart_ac3_encoder(&p->soft_audio);
     if (p->subtitle_decoder) avcodec_flush_buffers(p->subtitle_decoder);
@@ -1581,7 +1606,7 @@ static void music_seek(Player *p, SDL_AudioDeviceID device, int64_t *queued_end_
     if (av_seek_frame(p->format, -1, av_rescale_q(target_pts, NS_TIME_BASE, AV_TIME_BASE_Q), AVSEEK_FLAG_BACKWARD) < 0)
         LOGI(TAG, "seek failed");
     if (p->format->pb) p->format->pb->error = 0;
-    avcodec_flush_buffers(p->soft_audio.decoder);
+    flush_software_audio(&p->soft_audio);
     if (p->soft_audio.resampler) swr_init(p->soft_audio.resampler);
     SDL_ClearQueuedAudio(device);
     pthread_mutex_lock(&p->lock);
@@ -1625,7 +1650,7 @@ static void music_queue_packet(Player *p, SDL_AudioDeviceID device, AVPacket *pk
     if (avcodec_send_packet(sa->decoder, pkt) < 0) return;
     AVFrame *frame = av_frame_alloc();
     while (avcodec_receive_frame(sa->decoder, frame) == 0) {
-        int64_t pts = to_ns(frame->best_effort_timestamp, p->audio->time_base);
+        int64_t pts = sound_frame_pts_ns(sa, frame, pkt, p->audio);
         if ((pts == NO_PTS || pts >= p->audio_floor_pts_ns) && ensure_resampler(sa, frame)) {
             int max_samples = swr_get_out_samples(sa->resampler, frame->nb_samples);
             int needed = max_samples * sa->out_channels * 2;
@@ -1648,14 +1673,37 @@ static void music_queue_packet(Player *p, SDL_AudioDeviceID device, AVPacket *pk
     av_frame_free(&frame);
 }
 
+typedef struct {
+    SDL_AudioSpec want, have;
+    SDL_AudioDeviceID device; /* 0: failed */
+    char error[128];
+} SoundDeviceOpening;
+
+static int open_sound_device_thread(void *arg) {
+    SoundDeviceOpening *opening = arg;
+    if (SDL_WasInit(SDL_INIT_AUDIO) || SDL_InitSubSystem(SDL_INIT_AUDIO) == 0)
+        opening->device = SDL_OpenAudioDevice(NULL, 0, &opening->want, &opening->have, 0);
+    if (!opening->device) snprintf(opening->error, sizeof opening->error, "%s", SDL_GetError());
+    return 0;
+}
+
+/* In a thread of SDL's: opening makes SDL allocate per-thread memory, which it only frees in threads it
+   started (SDL_TLSCleanup, for others, is missing from the TV's SDL 2.0.14). */
+static SoundDeviceOpening open_sound_device(Player *p) {
+    SoundDeviceOpening opening = {.want = {.freq = p->soft_audio.out_rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 2048}};
+    SDL_Thread *thread = SDL_CreateThread(open_sound_device_thread, "sound device", &opening);
+    if (thread) SDL_WaitThread(thread, NULL);
+    else snprintf(opening.error, sizeof opening.error, "no thread for it");
+    if (opening.device) p->soft_audio.out_rate = opening.have.freq;
+    return opening;
+}
+
 static void *play_music(Player *p) {
     p->audio_in_software = true;
     if (!open_software_audio(p, false)) return fail(p, "%s audio can't be decoded", avcodec_get_name(p->audio->codecpar->codec_id)), NULL;
-    if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return fail(p, "No sound output (%s)", SDL_GetError()), NULL;
-    SDL_AudioSpec want = {.freq = p->soft_audio.out_rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 2048}, have;
-    SDL_AudioDeviceID device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (!device) return fail(p, "No sound output (%s)", SDL_GetError()), NULL;
-    p->soft_audio.out_rate = have.freq;
+    SoundDeviceOpening opening = open_sound_device(p);
+    if (!opening.device) return fail(p, "No sound output (%s)", opening.error), NULL;
+    SDL_AudioDeviceID device = opening.device;
     SDL_PauseAudioDevice(device, 0); /* SDL opens it paused */
     p->start_pts_ns = p->format->start_time != AV_NOPTS_VALUE ? p->format->start_time * 1000 : 0;
     describe_streams(p);
@@ -1673,8 +1721,8 @@ static void *play_music(Player *p) {
     p->seeks_allowed = 1;
     p->loaded = true;
     notify(p);
-    LOGI(TAG, "playing music: %s at %d Hz", p->status.audio_desc, have.freq);
-    const int64_t bytes_per_second = (int64_t)have.freq * 4;
+    LOGI(TAG, "playing music: %s at %d Hz", p->status.audio_desc, opening.have.freq);
+    const int64_t bytes_per_second = (int64_t)opening.have.freq * 4;
     bool ended = false, paused_now = false;
     int read_errors = 0;
     while (!p->stop) {
@@ -1730,8 +1778,8 @@ static void *play_music(Player *p) {
     return NULL;
 }
 
-/* ---- video decoded here: 10-bit H.264, which LG's video decoders can't play, and MPEG-4 (DivX, XviD)
-   that isn't a local file (media_server_plays) */
+/* ---- video decoded here: 10-bit H.264, which LG's video decoders can't play, MPEG-4 (DivX, XviD) that
+   isn't a local file (media_server_plays), and WMV, VC-1 and H.263 */
 
 /* Up to 1080p: with three threads, a 43UR7550 decodes 1080p High 10 at 6-9 Mbit/s at about 1.9x real
    time in the 64-bit helper, 1.3x in this process. */
@@ -1763,7 +1811,13 @@ static bool plays_in_software(const AVStream *video) {
     case AV_CODEC_ID_MPEG4:
     case AV_CODEC_ID_MSMPEG4V1:
     case AV_CODEC_ID_MSMPEG4V2:
-    case AV_CODEC_ID_MSMPEG4V3: return true;
+    case AV_CODEC_ID_MSMPEG4V3:
+    case AV_CODEC_ID_WMV1:
+    case AV_CODEC_ID_WMV2:
+    case AV_CODEC_ID_WMV3:
+    case AV_CODEC_ID_VC1:
+    case AV_CODEC_ID_FLV1:
+    case AV_CODEC_ID_H263: return true;
     default: return false;
     }
 }
@@ -1800,7 +1854,7 @@ static void *decode_video(void *arg) {
     /* decoding moved here mid-stream: packets are dropped until the seek it asked for lands */
     bool awaiting_keyframe_seek = false;
     int64_t last_published_ms = 0, last_pts_ns = NO_PTS;
-    bool reported_bad_frame = false;
+    bool reported_bad_frame = false, was_far_from_target = false;
     AVRational frame_rate = p->video->avg_frame_rate;
     int64_t frame_duration_ns = frame_rate.num > 0 && frame_rate.den > 0 ? (int64_t)frame_rate.den * NS_PER_SEC / frame_rate.num : 41708333;
     while (!p->stop) {
@@ -1823,6 +1877,12 @@ static void *decode_video(void *arg) {
         }
         awaiting_keyframe_seek = false;
         if (flush) video_decoder_flush(sv->decoder);
+        /* well before the target, only the pictures others are built from are needed */
+        int64_t packet_ns = pkt ? packet_pts_ns(pkt, p->video) : NO_PTS;
+        bool far_from_target = show_from_pts_ns != INT64_MIN && packet_ns != NO_PTS && packet_ns < show_from_pts_ns - NS_PER_SEC;
+        if (far_from_target || was_far_from_target)
+            video_decoder_discard(sv->decoder, video_decoder_skips_loop_filter(sv->decoder), far_from_target);
+        was_far_from_target = far_from_target;
         video_decoder_send(sv->decoder, pkt); /* NULL: the end, the decoder gives up its last pictures */
         bool end_of_file = !pkt;
         av_packet_free(&pkt);
@@ -1943,7 +2003,7 @@ static void seek_software_video(Player *p) {
     if (av_seek_frame(p->format, -1, av_rescale_q(target_pts, NS_TIME_BASE, AV_TIME_BASE_Q), AVSEEK_FLAG_BACKWARD) < 0)
         LOGI(TAG, "seek failed");
     if (p->format->pb) p->format->pb->error = 0;
-    if (p->soft_audio.decoder) avcodec_flush_buffers(p->soft_audio.decoder);
+    flush_software_audio(&p->soft_audio);
     if (p->soft_audio.resampler) swr_init(p->soft_audio.resampler);
     if (sv->device) SDL_ClearQueuedAudio(sv->device);
     if (p->subtitle_decoder) avcodec_flush_buffers(p->subtitle_decoder);
@@ -2052,27 +2112,19 @@ static void close_software_video(Player *p) {
     video_decoder_stop(sv->decoder);
 }
 
-static SDL_AudioDeviceID open_sound_device(Player *p) {
-    if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return 0;
-    SDL_AudioSpec want = {.freq = p->soft_audio.out_rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 2048}, have;
-    SDL_AudioDeviceID device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (device) p->soft_audio.out_rate = have.freq;
-    return device;
-}
-
 static void *play_software_video(Player *p) {
     SoftwareVideo *sv = &p->soft_video;
     const AVCodecParameters *par = p->video->codecpar;
     if ((int64_t)par->width * par->height > SOFTWARE_VIDEO_MAX_PIXELS)
         return fail(p, "This is %s at %dx%d: LG TVs' video decoders can't play it, and it is too large to decode here",
-                    par->codec_id == AV_CODEC_ID_H264 ? "10-bit H.264" : "MPEG-4", par->width, par->height), NULL;
+                    par->codec_id == AV_CODEC_ID_H264 ? "10-bit H.264" : format_name(par->codec_id), par->width, par->height), NULL;
     if (!open_software_video(p)) {
         close_software_video(p);
         return fail(p, "Couldn't start decoding this video"), NULL;
     }
     if (p->audio) {
         p->audio_in_software = true;
-        if (open_software_audio(p, false)) sv->device = open_sound_device(p);
+        if (open_software_audio(p, false)) sv->device = open_sound_device(p).device;
         if (!sv->device) {
             LOGI(TAG, "no sound for %s audio: playing without it", avcodec_get_name(p->audio->codecpar->codec_id));
             p->audio->discard = AVDISCARD_ALL;
@@ -2085,6 +2137,7 @@ static void *play_software_video(Player *p) {
     pthread_mutex_lock(&p->lock);
     p->status.software_video = true;
     p->status.sd_colours = has_sd_colours(par);
+    p->status.interlaced = p->interlaced;
     size_t used = strlen(p->status.video_desc);
     snprintf(p->status.video_desc + used, sizeof p->status.video_desc - used, " · decoded by Outplay");
     p->status.state = PLAYER_PLAYING;
@@ -2260,8 +2313,14 @@ static bool media_server_refuses(const AVStream *audio) {
 /* MPEG-4 from the network is decoded here instead: every sound track and the subtitles in the file can
    then be chosen, which the media server doesn't offer. */
 static bool media_server_plays(Player *p) {
-    if (!media_server_video_codec(p->video->codecpar->codec_id)) return false;
     bool local = p->url[0] == '/', network = strncmp(p->url, "http://", 7) == 0 || vfs_is_remote(p->url);
+    /* 1080i VC-1 is almost too slow to decode here, which still beats no sound. SD isn't, and the media server
+       leaves its lines combed. */
+    if (p->interlaced && p->video->codecpar->height > 576) {
+        const AVStream *sound = first_stream(p->format, AVMEDIA_TYPE_AUDIO);
+        return (local || network) && !(sound && (!media_server_plays_audio(sound->codecpar->codec_id) || media_server_refuses(sound)));
+    }
+    if (!media_server_video_codec(p->video->codecpar->codec_id)) return false;
     if (!plays_in_software(p->video)) return local || network;
     AVStream *audio = first_stream(p->format, AVMEDIA_TYPE_AUDIO);
     return local && !(audio && media_server_refuses(audio));
@@ -2347,9 +2406,43 @@ static void *play_through_media_server(Player *p) {
     return NULL;
 }
 
+/* Whether the first pictures are interlaced; VC-1's header only says they may be. Reads from the start of
+   the file: whoever plays it seeks. */
+#define INTERLACE_PROBE_PICTURES 8
+#define INTERLACE_PROBE_PACKETS 400
+static bool first_pictures_interlaced(Player *p) {
+    const AVCodec *codec = avcodec_find_decoder(p->video->codecpar->codec_id);
+    AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : NULL;
+    AVFrame *picture = av_frame_alloc();
+    bool interlaced = false;
+    if (decoder && picture && avcodec_parameters_to_context(decoder, p->video->codecpar) >= 0 && avcodec_open2(decoder, codec, NULL) >= 0) {
+        int pictures = 0;
+        for (int i = 0; i < INTERLACE_PROBE_PACKETS && pictures < INTERLACE_PROBE_PICTURES && !interlaced && !p->stop; i++) {
+            if (av_read_frame(p->format, p->packet) < 0) break;
+            if (p->packet->stream_index == p->video->index) avcodec_send_packet(decoder, p->packet);
+            av_packet_unref(p->packet);
+            while (avcodec_receive_frame(decoder, picture) == 0) {
+                pictures++;
+                interlaced |= frame_is_interlaced(picture);
+                av_frame_unref(picture);
+            }
+        }
+    }
+    av_frame_free(&picture);
+    avcodec_free_context(&decoder);
+    return interlaced;
+}
+
+/* Windows Media with DRM, which FFmpeg opens but can only decode to noise. */
+static bool copy_protected(const AVFormatContext *format) {
+    return strcmp(format->iformat->name, "asf") == 0 && (av_dict_get(format->metadata, "ASF_Protection_Type", NULL, 0) ||
+                                                         av_dict_get(format->metadata, "encryption", NULL, 0));
+}
+
 static void *player_main(void *arg) {
     Player *p = arg;
     if (!open_input(p)) return NULL;
+    if (copy_protected(p->format)) return fail(p, "This file is copy-protected (Windows Media DRM), so it can't be played"), NULL;
     p->sidecar_current = -1;
     p->video = best_stream(p->format, AVMEDIA_TYPE_VIDEO, -1);
     find_sidecars(p);
@@ -2357,6 +2450,10 @@ static void *player_main(void *arg) {
     if (!p->video && p->audio) return play_music(p);
     if (!p->video) return fail(p, "This file has no video or sound"), NULL;
     enum AVCodecID video_codec = p->video->codecpar->codec_id;
+    if (video_codec == AV_CODEC_ID_VC1 && vc1_may_be_interlaced(p->video->codecpar->extradata, p->video->codecpar->extradata_size)) {
+        p->interlaced = first_pictures_interlaced(p);
+        LOGI(TAG, "VC-1 with %s pictures", p->interlaced ? "interlaced" : "whole");
+    }
     if (!hw_video_codec_name(video_codec) && media_server_plays(p)) return play_through_media_server(p);
     if (plays_in_software(p->video)) return play_software_video(p);
     if (!hw_video_codec_name(video_codec))

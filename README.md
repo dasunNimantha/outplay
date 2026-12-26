@@ -70,6 +70,10 @@ file / URL ─► FFmpeg demux (bundled FFmpeg 9.1) ─────────�
 - **DivX/XviD** from the network, or with such sound, is decoded by Outplay in its own process, the
   way 10-bit H.264 is below: every sound track and the subtitles in the file can then be chosen. Seeks
   decode from the keyframe up to the target, as XviD's keyframes are often ten seconds apart.
+- **WMV 7-9, VC-1 and H.263** (FLV, old phones) take the same route. The TV's media server plays some of
+  them, but not WMV 7/8 or WMA Pro sound. Only 1080i VC-1 goes to it, when it plays the sound: a 43UR7550
+  decodes that here at about 24 pictures a second. Interlaced pictures drawn here have neighbouring lines
+  blended. Windows Media files with DRM are refused with a message.
 - **10-bit H.264** (Hi10P, common for anime), which LG's decoders can't play, is decoded by Outplay
   up to 1080p: three FFmpeg threads, converted to 8-bit with NEON and drawn with a YUV shader in the
   UI window, timed by the sound played through SDL audio (as music is).
@@ -198,7 +202,7 @@ Works on the TV:
 - **Playback:** HEVC 10-bit in hardware, DTS and AAC audio, VobSub, seeking, pause. Surround DTS
   and TrueHD go to the TV as Dolby Digital 5.1. MPEG-1/2, Motion JPEG and
   local DivX/XviD play through the TV's media server (not with mono MP2 sound above 192 kbit/s, which it stalls on).
-  10-bit H.264, and DivX/XviD from the network, play decoded by Outplay, with stereo sound.
+  10-bit H.264, WMV, VC-1, H.263, and DivX/XviD from the network, play decoded by Outplay, with stereo sound.
 - **Track menu:** switches audio and subtitles. Switching audio reopens the file at the same
   position (~0.5 s), because another track can need the other audio path.
 - **Subtitle files:** `Film.srt`, `Film.en.srt`, `Film.English.forced.srt` (also `.ass`, `.ssa`,
@@ -289,6 +293,7 @@ player against a stand-in for the TV's pipeline:
   the decoder helper and in Outplay's own process (the same pictures), and when the helper is missing
   or dies part-way;
 - DivX/XviD decoded in software when it isn't a local file, including exact resume and seeking;
+- WMV 7/8 and H.263 (FLV, 3GP) decoded in software;
 - MPEG-2 and MJPEG from an HTTP server, through the media server;
 - MP2 sound: stereo and mono through the media server, and mono above 192 kbit/s refused.
 
