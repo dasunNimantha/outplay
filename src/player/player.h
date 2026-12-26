@@ -34,6 +34,7 @@ typedef struct {
     bool audio_in_software;
     bool audio_reencoded; /* decoded here and sent to the TV as Dolby Digital 5.1 */
     bool software_video;  /* decoded here, drawn by the UI (player_video_frame) */
+    bool sd_colours;      /* the decoded pictures are BT.601, not BT.709 */
     int64_t buffered_pts_ns; /* the last video timestamp handed to the TV: how far ahead is loaded */
     PlayerTrack audio_tracks[PLAYER_MAX_TRACKS];
     int audio_track_count;

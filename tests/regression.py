@@ -31,6 +31,10 @@ CLIPS = {
     'h264-mp3.mp4': (VIDEO + SOUND_44K, ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame']),
     'song.mp3': (SOUND_44K, ['-c:a', 'libmp3lame']),
     'xvid.avi': (VIDEO + SOUND_44K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-c:a', 'libmp3lame']),
+    # B-frames, and a keyframe only at the start (XviD's are often ten seconds apart)
+    'xvid-bframes.avi': (VIDEO + SOUND_48K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-bf', '2', '-g', '300', '-c:a', 'ac3']),
+    'xvid-mp2.avi': (VIDEO + SOUND_48K, ['-c:v', 'mpeg4', '-vtag', 'XVID', '-c:a', 'mp2']),
+    'divx3.avi': (VIDEO + SOUND_44K, ['-c:v', 'msmpeg4', '-vtag', 'DIV3', '-c:a', 'libmp3lame']),
     'dvd.mpg': (VIDEO + SOUND_48K, ['-c:v', 'mpeg2video', '-c:a', 'ac3']),
     'mjpeg.avi': (VIDEO + SOUND_44K, ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-c:a', 'pcm_s16le']),
     'mpeg1-mp2.mpg': (VIDEO + SOUND_44K, ['-c:v', 'mpeg1video', '-c:a', 'mp2']),
@@ -310,6 +314,44 @@ def main():
                 f.write(SUBTITLES)
             case, report = run('hi10p.mkv', 'software video subtitle file')
             check(case, any('(shown)' in line and 'file' in line for line in report['lines']), 'shows the subtitle file')
+
+        # MPEG-4 the TV's media server can't open: anything but a plain path (a DLNA server, a share read by
+        # Outplay), or a kind it refuses.
+        def check_decoded_here(case, report):
+            check(case, report.get('state') == STATE_ENDED, f"plays to the end (state {report.get('state')}, {report.get('error')})")
+            check(case, report['payload'] is None, 'the TV pipeline is not used')
+            check(case, 'decoding in this process' in report['log'], 'decodes in this process')
+
+        for name in ('xvid-bframes.avi', 'mpeg4-tracks.mkv'):
+            if name not in made:
+                continue
+            not_a_plain_path = 'file:' + os.path.join(folder, name)
+
+            def play_remote(what, **env):
+                case = f'{name} {what}'
+                print(case)
+                return case, play(harness, folder, not_a_plain_path, case.replace(' ', '-'), **env)
+
+            case, report = play_remote('not a local file')
+            check_decoded_here(case, report)
+            check(case, report.get('pictures', 0) >= pictures_in_clip * 0.9,
+                  f"shows the pictures ({report.get('pictures')} of {pictures_in_clip})")
+            clock = report.get('clocks', {}).get('after start')
+            check(case, clock is not None and abs(clock[0] - 600) <= CLOCK_TOLERANCE_MS, f'the clock runs from the start: {clock}')
+            case, report = play_remote('not a local file, resume', HARNESS_START_MS=1500)
+            check_decoded_here(case, report)
+            clock = report.get('clocks', {}).get('after start')
+            check(case, clock is not None and 1500 <= clock[0] <= 2100 + CLOCK_TOLERANCE_MS, f'starts at the resume point: {clock}')
+            check(case, 0 < report.get('pictures', 0) <= 40, f"shows no picture from before it ({report.get('pictures')})")
+            case, report = play_remote('not a local file, seek', HARNESS_SEEK_TO_MS=1800)
+            clock = report.get('clocks', {}).get('after seek')
+            check(case, clock is not None and 1800 <= clock[0] <= 2400 + CLOCK_TOLERANCE_MS, f'the seek lands on its target: {clock}')
+
+        for name in ('xvid-mp2.avi', 'divx3.avi'):
+            if name in made:
+                case, report = run(name)
+                check_decoded_here(case, report)
+                check(case, report.get('video') == ('DivX 3' if name == 'divx3.avi' else 'MPEG-4'), f"named {report.get('video')}")
 
         if 'languages.mkv' in made:
             def shown_subtitle(report):

@@ -80,7 +80,7 @@ typedef struct {
     int64_t encoded_samples; /* sent to the encoder since then: the next frame's pts, in samples */
 } SoftwareAudio;
 
-/* Video the TV's decoders can't play (10-bit H.264): decoded on a thread of its own and drawn by the
+/* Video the TV can't play (10-bit H.264, MPEG-4 that isn't a local file): decoded on a thread of its own and drawn by the
    UI, timed by the sound played through SDL (as music is), or by the wall clock without sound. */
 #define VIDEO_PACKET_CAPACITY 256
 typedef struct {
@@ -93,7 +93,8 @@ typedef struct {
     int packet_head, packet_count;
     pthread_cond_t packets_changed;
     int generation;       /* bumped by each seek: the decoder thread flushes */
-    int64_t landed_pts_ns; /* the first picture after a seek (its keyframe); NO_PTS until decoded */
+    int64_t show_from_pts_ns; /* pictures before this are decoded but not shown (a seek's target) */
+    int64_t landed_pts_ns; /* the first picture to show after a seek; NO_PTS until decoded */
     int64_t landed_ms;     /* when it was decoded */
     bool decoder_done;    /* every picture up to the end of the file is decoded */
     /* owned by the player thread, no lock */
@@ -279,6 +280,9 @@ static const char *format_name(enum AVCodecID codec) {
     case AV_CODEC_ID_MP3: return "MP3";
     case AV_CODEC_ID_MP2: return "MP2";
     case AV_CODEC_ID_MPEG4: return "MPEG-4 (DivX/XviD)";
+    case AV_CODEC_ID_MSMPEG4V1:
+    case AV_CODEC_ID_MSMPEG4V2:
+    case AV_CODEC_ID_MSMPEG4V3: return "DivX 3";
     case AV_CODEC_ID_MPEG1VIDEO: return "MPEG-1";
     case AV_CODEC_ID_MPEG2VIDEO: return "MPEG-2";
     case AV_CODEC_ID_MJPEG: return "Motion JPEG";
@@ -831,7 +835,9 @@ static void describe_video(Player *p) {
     } VIDEO_FORMATS[] = {{AV_CODEC_ID_HEVC, "HEVC"}, {AV_CODEC_ID_H264, "H.264"}, {AV_CODEC_ID_VP9, "VP9"},
                          {AV_CODEC_ID_AV1, "AV1"}, {AV_CODEC_ID_VP8, "VP8"},
                          {AV_CODEC_ID_MPEG4, "MPEG-4"}, {AV_CODEC_ID_MPEG2VIDEO, "MPEG-2"},
-                         {AV_CODEC_ID_MPEG1VIDEO, "MPEG-1"}, {AV_CODEC_ID_MJPEG, "MJPEG"}};
+                         {AV_CODEC_ID_MPEG1VIDEO, "MPEG-1"}, {AV_CODEC_ID_MJPEG, "MJPEG"},
+                         {AV_CODEC_ID_MSMPEG4V1, "DivX 3"}, {AV_CODEC_ID_MSMPEG4V2, "DivX 3"},
+                         {AV_CODEC_ID_MSMPEG4V3, "DivX 3"}};
     snprintf(s->video_format, sizeof s->video_format, "%s", avcodec_get_name(v->codec_id));
     for (size_t i = 0; i < ARRAY_LEN(VIDEO_FORMATS); i++)
         if (VIDEO_FORMATS[i].codec == v->codec_id) snprintf(s->video_format, sizeof s->video_format, "%s", VIDEO_FORMATS[i].name);
@@ -1404,8 +1410,8 @@ static void do_seek(Player *p) {
     p->seek_pending = 0;
     pthread_mutex_unlock(&p->lock);
     int64_t duration = p->status.duration_ns;
-    if (target < 0) target = 0;
     if (duration > 0 && target > duration - NS_PER_SEC) target = duration - NS_PER_SEC;
+    if (target < 0) target = 0;
     int64_t target_pts = p->start_pts_ns + target;
     LOGI(TAG, "seek to %lld ms", (long long)(target / 1000000));
     if (p->through_media_server) {
@@ -1567,8 +1573,8 @@ static void music_seek(Player *p, SDL_AudioDeviceID device, int64_t *queued_end_
     p->seek_pending = 0;
     pthread_mutex_unlock(&p->lock);
     int64_t duration = p->status.duration_ns;
-    if (target < 0) target = 0;
     if (duration > 0 && target > duration - NS_PER_SEC) target = duration - NS_PER_SEC;
+    if (target < 0) target = 0;
     int64_t target_pts = p->start_pts_ns + target;
     if (av_seek_frame(p->format, -1, av_rescale_q(target_pts, NS_TIME_BASE, AV_TIME_BASE_Q), AVSEEK_FLAG_BACKWARD) < 0)
         LOGI(TAG, "seek failed");
@@ -1722,7 +1728,8 @@ static void *play_music(Player *p) {
     return NULL;
 }
 
-/* ---- video decoded here: 10-bit H.264, which LG's video decoders can't play */
+/* ---- video decoded here: 10-bit H.264, which LG's video decoders can't play, and MPEG-4 (DivX, XviD)
+   the TV's media server can't open (it only opens local files) */
 
 /* Up to 1080p: with three threads, a 43UR7550 decodes 1080p High 10 at 6-9 Mbit/s at about 1.9x real
    time in the 64-bit helper, 1.3x in this process. */
@@ -1736,8 +1743,10 @@ static void *play_music(Player *p) {
    pictures nothing refers to aren't decoded until it is back on time. */
 #define LATE_PICTURE_NS (200 * 1000000LL)
 #define LATE_PICTURE_INTERVAL_MS 250
-/* The sound waits this long at most for the first pictures after a seek. */
+/* The sound waits this long at most for the first pictures after a seek; longer when they are decoded
+   from a keyframe well before the target. */
 #define SOUND_HOLD_MAX_MS 5000
+#define SOUND_HOLD_TO_TARGET_MAX_MS 20000
 
 static bool convertible_format(int format) {
     return format == AV_PIX_FMT_YUV420P10LE || format == AV_PIX_FMT_YUV420P || format == AV_PIX_FMT_YUVJ420P;
@@ -1746,8 +1755,25 @@ static bool convertible_format(int format) {
 /* 4:2:0 only (the NV12 conversion); a header-only open may not know the pixel format yet. */
 static bool plays_in_software(const AVStream *video) {
     const AVCodecParameters *par = video->codecpar;
-    return par->codec_id == AV_CODEC_ID_H264 && video_bit_depth(par) >= 10 &&
-           (par->format == AV_PIX_FMT_NONE || convertible_format(par->format));
+    if (par->format != AV_PIX_FMT_NONE && !convertible_format(par->format)) return false;
+    switch (par->codec_id) {
+    case AV_CODEC_ID_H264: return video_bit_depth(par) >= 10;
+    case AV_CODEC_ID_MPEG4:
+    case AV_CODEC_ID_MSMPEG4V1:
+    case AV_CODEC_ID_MSMPEG4V2:
+    case AV_CODEC_ID_MSMPEG4V3: return true;
+    default: return false;
+    }
+}
+
+/* Untagged video is taken to be in the colours of its size: BT.601 for SD, BT.709 above. */
+static bool has_sd_colours(const AVCodecParameters *par) {
+    switch (par->color_space) {
+    case AVCOL_SPC_BT470BG:
+    case AVCOL_SPC_SMPTE170M: return true;
+    case AVCOL_SPC_UNSPECIFIED: return par->width <= 1024 && par->height <= 576;
+    default: return false;
+    }
 }
 
 static void video_packets_clear(Player *p) {
@@ -1787,6 +1813,7 @@ static void *decode_video(void *arg) {
         sv->packet_count--;
         bool flush = sv->generation != generation;
         generation = sv->generation;
+        int64_t show_from_pts_ns = sv->show_from_pts_ns;
         pthread_mutex_unlock(&p->lock);
         if (awaiting_keyframe_seek && !flush) {
             av_packet_free(&pkt); /* from the middle of a GOP: the new decoder can't use it */
@@ -1802,6 +1829,10 @@ static void *decode_video(void *arg) {
             int64_t pts_ns = to_ns(picture.timestamp, p->video->time_base);
             if (pts_ns == NO_PTS && last_pts_ns != NO_PTS) pts_ns = last_pts_ns + frame_duration_ns;
             if (pts_ns != NO_PTS) last_pts_ns = pts_ns;
+            if (pts_ns != NO_PTS && pts_ns + frame_duration_ns / 2 < show_from_pts_ns) {
+                video_decoder_skip(sv->decoder);
+                continue;
+            }
             /* a stream can change size or format part-way: only what fits the frames is converted */
             if (picture.format == VIDEO_PICTURE_OTHER || picture.width < sv->frames.width || picture.height < sv->frames.height) {
                 if (!reported_bad_frame) {
@@ -1903,8 +1934,8 @@ static void seek_software_video(Player *p) {
     p->seek_pending = 0;
     pthread_mutex_unlock(&p->lock);
     int64_t duration = p->status.duration_ns;
-    if (target < 0) target = 0;
     if (duration > 0 && target > duration - NS_PER_SEC) target = duration - NS_PER_SEC;
+    if (target < 0) target = 0;
     int64_t target_pts = p->start_pts_ns + target;
     LOGI(TAG, "seek to %lld ms", (long long)(target / 1000000));
     if (av_seek_frame(p->format, -1, av_rescale_q(target_pts, NS_TIME_BASE, AV_TIME_BASE_Q), AVSEEK_FLAG_BACKWARD) < 0)
@@ -1916,11 +1947,15 @@ static void seek_software_video(Player *p) {
     if (p->subtitle_decoder) avcodec_flush_buffers(p->subtitle_decoder);
     subtitle_queue_reset(&p->subtitles);
     queue_sidecar(p);
-    /* From the keyframe at or before the target: decoding up to the target from there would take
-       seconds (keyframes in these files are often ten seconds apart). */
+    /* 10-bit H.264 plays from the keyframe at or before the target: decoding up to the target from there
+       would take seconds. MPEG-4 decodes many times faster, and its keyframes are often further apart
+       than one skip forward, which would then land behind where it started. */
+    bool decode_to_target = target > 0 && p->video->codecpar->codec_id != AV_CODEC_ID_H264;
+    int64_t show_from_pts_ns = decode_to_target ? target_pts : INT64_MIN;
     pthread_mutex_lock(&p->lock);
     video_packets_clear(p);
     sv->generation++;
+    sv->show_from_pts_ns = show_from_pts_ns;
     sv->landed_pts_ns = NO_PTS;
     sv->decoder_done = false;
     video_frames_drop_waiting(&sv->frames);
@@ -1928,7 +1963,7 @@ static void seek_software_video(Player *p) {
     if (p->status.state == PLAYER_ENDED) p->status.state = PLAYER_PLAYING;
     pthread_mutex_unlock(&p->lock);
     p->eos_pushed = false;
-    p->audio_floor_pts_ns = INT64_MIN; /* the sound from the keyframe on: the clock follows it */
+    p->audio_floor_pts_ns = show_from_pts_ns; /* the sound from the first picture on: the clock follows it */
     sv->queued_end_ns = target_pts;
     sv->wall_base_pts_ns = target_pts, sv->wall_base_ms = mono_ms();
     music_set_clock(p, target_pts);
@@ -1982,7 +2017,8 @@ static char *video_helper_path(void) {
 
 static bool open_software_video(Player *p) {
     SoftwareVideo *sv = &p->soft_video;
-    char *helper = video_helper_path();
+    /* the helper only has the H.264 decoder; MPEG-4 is light enough for this process */
+    char *helper = p->video->codecpar->codec_id == AV_CODEC_ID_H264 ? video_helper_path() : NULL;
     sv->decoder = video_decoder_open(p->video->codecpar, p->video->time_base, SOFTWARE_VIDEO_THREADS, helper,
                                      p->options.frames_in_gpu_memory, &sv->frames, &p->stop);
     free(helper);
@@ -2026,8 +2062,8 @@ static void *play_software_video(Player *p) {
     SoftwareVideo *sv = &p->soft_video;
     const AVCodecParameters *par = p->video->codecpar;
     if ((int64_t)par->width * par->height > SOFTWARE_VIDEO_MAX_PIXELS)
-        return fail(p, "This is 10-bit H.264 at %dx%d: LG TVs' video decoders can't play it, and it is too large to decode here",
-                    par->width, par->height), NULL;
+        return fail(p, "This is %s at %dx%d: LG TVs' video decoders can't play it, and it is too large to decode here",
+                    par->codec_id == AV_CODEC_ID_H264 ? "10-bit H.264" : "MPEG-4", par->width, par->height), NULL;
     if (!open_software_video(p)) {
         close_software_video(p);
         return fail(p, "Couldn't start decoding this video"), NULL;
@@ -2046,6 +2082,7 @@ static void *play_software_video(Player *p) {
     describe_streams(p);
     pthread_mutex_lock(&p->lock);
     p->status.software_video = true;
+    p->status.sd_colours = has_sd_colours(par);
     size_t used = strlen(p->status.video_desc);
     snprintf(p->status.video_desc + used, sizeof p->status.video_desc - used, " · decoded by Outplay");
     p->status.state = PLAYER_PLAYING;
@@ -2070,7 +2107,8 @@ static void *play_software_video(Player *p) {
             bool landed = sv->landed_pts_ns != NO_PTS, decoder_done = sv->decoder_done;
             pthread_mutex_unlock(&p->lock);
             bool reached = landed && video_frames_full(&sv->frames);
-            if (reached || decoder_done || mono_ms() - sv->held_since_ms > SOUND_HOLD_MAX_MS) {
+            int hold_max_ms = !landed && sv->show_from_pts_ns != INT64_MIN ? SOUND_HOLD_TO_TARGET_MAX_MS : SOUND_HOLD_MAX_MS;
+            if (reached || decoder_done || mono_ms() - sv->held_since_ms > hold_max_ms) {
                 sv->sound_held = false;
                 pthread_mutex_lock(&p->lock);
                 int64_t landed_ms = sv->landed_pts_ns != NO_PTS ? sv->landed_ms - sv->held_since_ms : -1;
@@ -2212,6 +2250,12 @@ static void offer_media_server_tracks(Player *p) {
     select_subtitle(p, current);
 }
 
+static bool media_server_plays(Player *p) {
+    if (p->url[0] != '/' || !media_server_video_codec(p->video->codecpar->codec_id)) return false;
+    AVStream *audio = first_stream(p->format, AVMEDIA_TYPE_AUDIO);
+    return !audio || !media_server_refuses_audio(audio->codecpar->codec_id) || !plays_in_software(p->video);
+}
+
 static void *play_through_media_server(Player *p) {
     p->audio = first_stream(p->format, AVMEDIA_TYPE_AUDIO);
     if (p->audio && media_server_refuses_audio(p->audio->codecpar->codec_id))
@@ -2292,11 +2336,10 @@ static void *player_main(void *arg) {
     if (!p->video && p->audio) return play_music(p);
     if (!p->video) return fail(p, "This file has no video or sound"), NULL;
     enum AVCodecID video_codec = p->video->codecpar->codec_id;
+    if (!hw_video_codec_name(video_codec) && media_server_plays(p)) return play_through_media_server(p);
     if (plays_in_software(p->video)) return play_software_video(p);
-    if (!hw_video_codec_name(video_codec) && media_server_video_codec(video_codec) && p->url[0] == '/')
-        return play_through_media_server(p);
     if (!hw_video_codec_name(video_codec))
-        return fail(p, "%s video isn't supported yet", avcodec_get_name(p->video->codecpar->codec_id)), NULL;
+        return fail(p, "%s video isn't supported yet", format_name(p->video->codecpar->codec_id)), NULL;
     if (!open_annexb_filter(p)) return fail(p, "Couldn't prepare the video stream"), NULL;
     if (p->audio) {
         const char *audio_mode = getenv("OUTPLAY_AUDIO");

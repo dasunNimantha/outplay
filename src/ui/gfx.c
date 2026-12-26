@@ -54,6 +54,7 @@
     GLFN(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     GLFN(void, glUniform1i, (GLint, GLint))                                                              \
     GLFN(void, glUniform2f, (GLint, GLfloat, GLfloat))                                                   \
+    GLFN(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat))                                 \
     GLFN(void, glUseProgram, (GLuint))                                                                   \
     GLFN(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *))         \
     GLFN(void, glViewport, (GLint, GLint, GLsizei, GLsizei))
@@ -572,17 +573,18 @@ bool gfx_screenshot(const char *path, int w, int h) {
     return true;
 }
 
-/* ---- video decoded in software: NV12 planes drawn with a BT.709 (limited range) YUV shader */
+/* ---- video decoded in software: NV12 planes drawn with a limited range YUV shader */
 
 static const char *VS_VIDEO =
     "attribute vec2 a_pos; attribute vec2 a_uv; uniform vec2 u_view; varying vec2 v_uv;\n"
     "void main() { v_uv = a_uv; gl_Position = vec4(a_pos.x / u_view.x * 2.0 - 1.0, 1.0 - a_pos.y / u_view.y * 2.0, 0.0, 1.0); }\n";
 static const char *FS_VIDEO =
     "precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; uniform sampler2D u_chroma;\n"
+    "uniform vec4 u_colours; /* red from Cr, green from Cb and Cr, blue from Cb */\n"
     "void main() {\n"
     "  float y = (texture2D(u_tex, v_uv).r - 0.0627) * 1.1644;\n"
     "  vec2 c = texture2D(u_chroma, v_uv).ra - 0.5;\n"
-    "  gl_FragColor = vec4(y + 1.7927 * c.y, y - 0.2132 * c.x - 0.5329 * c.y, y + 2.1124 * c.x, 1.0);\n"
+    "  gl_FragColor = vec4(y + u_colours.x * c.y, y - u_colours.y * c.x - u_colours.z * c.y, y + u_colours.w * c.x, 1.0);\n"
     "}\n";
 static GLuint g_video_prog, g_video_tex[2];
 static bool g_video_prog_failed;
@@ -594,18 +596,22 @@ static void upload_plane(GLuint texture, GLenum format, int w, int h, const uint
     else p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, pixels);
 }
 
-static void draw_video_quad(GLuint program, float x, float y, float dw, float dh) {
+static void draw_video_quad(GLuint program, bool sd_colours, float x, float y, float dw, float dh) {
     Vtx quad[6] = {{.x = x, .y = y, .u = 0, .v = 0},           {.x = x + dw, .y = y, .u = 1, .v = 0},
                    {.x = x, .y = y + dh, .u = 0, .v = 1},      {.x = x + dw, .y = y, .u = 1, .v = 0},
                    {.x = x + dw, .y = y + dh, .u = 1, .v = 1}, {.x = x, .y = y + dh, .u = 0, .v = 1}};
     p_glUseProgram(program);
+    GLint colours = p_glGetUniformLocation(program, "u_colours");
+    if (sd_colours) p_glUniform4f(colours, 1.5960f, 0.3918f, 0.8130f, 2.0172f); /* BT.601 */
+    else p_glUniform4f(colours, 1.7927f, 0.2132f, 0.5329f, 2.1124f);            /* BT.709 */
     p_glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STREAM_DRAW);
     p_glDrawArrays(GL_TRIANGLES, 0, 6);
     p_glUseProgram(g_progs[g_cur_prog]);
     p_glBindTexture(GL_TEXTURE_2D, g_cur_tex);
 }
 
-void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, float x, float y, float dw, float dh) {
+void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, bool sd_colours, float x, float y, float dw,
+                    float dh) {
     gfx_flush();
     if (g_video_prog_failed) return;
     if (!g_video_prog) {
@@ -639,7 +645,7 @@ void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, fl
         p_glActiveTexture(GL_TEXTURE0);
         p_glBindTexture(GL_TEXTURE_2D, g_video_tex[0]);
     }
-    draw_video_quad(g_video_prog, x, y, dw, dh);
+    draw_video_quad(g_video_prog, sd_colours, x, y, dw, dh);
 }
 
 /* ---- pictures in GPU memory, drawn without a copy
@@ -667,10 +673,11 @@ typedef int32_t EGLint;
 
 static const char *FS_VIDEO_RG =
     "precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; uniform sampler2D u_chroma;\n"
+    "uniform vec4 u_colours; /* red from Cr, green from Cb and Cr, blue from Cb */\n"
     "void main() {\n"
     "  float y = (texture2D(u_tex, v_uv).r - 0.0627) * 1.1644;\n"
     "  vec2 c = texture2D(u_chroma, v_uv).rg - 0.5;\n"
-    "  gl_FragColor = vec4(y + 1.7927 * c.y, y - 0.2132 * c.x - 0.5329 * c.y, y + 2.1124 * c.x, 1.0);\n"
+    "  gl_FragColor = vec4(y + u_colours.x * c.y, y - u_colours.y * c.x - u_colours.z * c.y, y + u_colours.w * c.x, 1.0);\n"
     "}\n";
 
 static struct {
@@ -780,8 +787,8 @@ bool gfx_video_import_supported(void) {
     return g_import.tried > 0;
 }
 
-bool gfx_video_nv12_buffer(int fd, size_t luma_offset, size_t chroma_offset, int w, int h, float x, float y, float dw,
-                           float dh) {
+bool gfx_video_nv12_buffer(int fd, size_t luma_offset, size_t chroma_offset, int w, int h, bool sd_colours, float x,
+                           float y, float dw, float dh) {
     if (g_import_failed || !gfx_video_import_supported()) return false;
     ImportedFrame *frame = NULL;
     for (int i = 0; i < g_imported_count && !frame; i++)
@@ -806,7 +813,7 @@ bool gfx_video_nv12_buffer(int fd, size_t luma_offset, size_t chroma_offset, int
     p_glBindTexture(GL_TEXTURE_2D, frame->textures[1]);
     p_glActiveTexture(GL_TEXTURE0);
     p_glBindTexture(GL_TEXTURE_2D, frame->textures[0]);
-    draw_video_quad(g_import.program, x, y, dw, dh);
+    draw_video_quad(g_import.program, sd_colours, x, y, dw, dh);
     return true;
 }
 

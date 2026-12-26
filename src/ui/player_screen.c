@@ -125,6 +125,7 @@ static struct {
     int64_t ended_ms;            /* when a file with nothing after it ended; 0 while it plays */
     Motion up_next_slide;
     /* music */
+    bool failure_button_hovered;
     bool music;            /* the file has sound only */
     bool subtitles_chosen; /* by hand, now or when the file last played */
     int *order;            /* the queue's play order: shuffled, or as listed */
@@ -628,6 +629,7 @@ bool player_screen_key(const KeyPress *kp) {
         return true;
     }
     if (g.menu_open && menu_key(kp)) return true;
+    if (g.status.state == PLAYER_FAILED && kp->key == K_OK) return kp->repeat; /* "Go back" */
     switch (kp->key) {
     case K_LEFT: player_seek_relative(g.player, -seek_step_ns()), show_osd(); break;
     case K_RIGHT: player_seek_relative(g.player, seek_step_ns()), show_osd(); break;
@@ -675,13 +677,13 @@ bool player_screen_key(const KeyPress *kp) {
     return true;
 }
 
-void player_screen_click(void) {
+static bool click_as_ok(void) {
     if (g.menu_open) {
         g.menu_open = false;
         show_osd();
-        return;
+        return true;
     }
-    player_screen_key(&(KeyPress){.key = K_OK});
+    return player_screen_key(&(KeyPress){.key = K_OK});
 }
 
 /* Where the picture sits on the 1920x1080 screen (letter- or pillar-boxed to its aspect). */
@@ -918,9 +920,9 @@ static void draw_software_video(void) {
     int buffer_fd;
     size_t luma_offset, chroma_offset;
     if (player_video_frame_buffer(g.player, &buffer_fd, &luma_offset, &chroma_offset) &&
-        gfx_video_nv12_buffer(buffer_fd, luma_offset, chroma_offset, width, height, r.x, r.y, r.w, r.h))
+        gfx_video_nv12_buffer(buffer_fd, luma_offset, chroma_offset, width, height, g.status.sd_colours, r.x, r.y, r.w, r.h))
         return;
-    gfx_video_nv12(is_new ? luma : NULL, chroma, width, height, r.x, r.y, r.w, r.h);
+    gfx_video_nv12(is_new ? luma : NULL, chroma, width, height, g.status.sd_colours, r.x, r.y, r.w, r.h);
 }
 
 /* ---- drawing */
@@ -1232,17 +1234,27 @@ static void draw_up_next(void) {
     gfx_alpha(1);
 }
 
+#define FAILURE_W 960
+#define FAILURE_H 430
+
+static SDL_Rect failure_button(void) {
+    const int w = 240, h = 64;
+    return (SDL_Rect){(UI_W - w) / 2, (UI_H + FAILURE_H) / 2 - 40 - h, w, h};
+}
+
 static void draw_failure(const char *detail) {
-    const float w = 960, h = 380, x = (UI_W - w) / 2, y = (UI_H - h) / 2;
+    const float w = FAILURE_W, h = FAILURE_H, x = (UI_W - w) / 2, y = (UI_H - h) / 2;
     gfx_frost_rrect(x, y, w, h, 36, HEX(0x262C3CF0), HEX(0x141824F5));
     gfx_rrect_stroke(x, y, w, h, 36, 1.5f, HEX(0xFFFFFF1C));
     icon_draw(ICON_WARNING, UI_W / 2.0f, y + 78, 64, HEX(0xF5C518FF));
     text_draw_fit(FONT_DISPLAY_SEMI, 44, x + 48, y + 128, w - 96, 1, COLOR_TEXT, "Can't play this file");
     text_draw_wrapped(FONT_REGULAR, 28, x + 64, y + 192, w - 128, 3, 6, 1, COLOR_DIM, detail);
-    float key_w = 92, keys_x = UI_W / 2.0f - (key_w + 14 + text_width(FONT_MEDIUM, 26, "Go back")) / 2;
-    gfx_rrect(keys_x, y + h - 76, key_w, 44, 12, HEX(0xFFFFFF24));
-    text_draw_fit(FONT_SEMIBOLD, 24, keys_x, y + h - 68, key_w, 1, COLOR_TEXT, "BACK");
-    text_draw(FONT_MEDIUM, 26, keys_x + key_w + 14, y + h - 69, COLOR_DIM, "Go back");
+    SDL_Rect button = failure_button();
+    if (g.failure_button_hovered) gfx_scale(button.x + button.w / 2.0f, button.y + button.h / 2.0f, 1.08f);
+    gfx_rrect(button.x, button.y, button.w, button.h, button.h / 2.0f, COLOR_FOCUS);
+    text_draw_fit(FONT_BOLD, 26, button.x, button.y + (button.h - text_line_height(FONT_BOLD, 26)) / 2, button.w, 1,
+                  COLOR_ON_FOCUS, "Go back");
+    gfx_scale(0, 0, 1);
 }
 
 static void menu_row_text(const MenuRow *row, const char **title, char *value, size_t size, Icon *icon) {
@@ -1405,26 +1417,30 @@ static Color mix_color(Color a, Color b, float t) {
                 (uint8_t)(a.a + (b.a - a.a) * t));
 }
 
-void player_screen_pointer(float x, float y, bool click) {
-    if (!g.music || g.menu_open) {
-        if (click) player_screen_click();
-        return;
+bool player_screen_pointer(float x, float y, bool click) {
+    if (g.status.state == PLAYER_FAILED && !g.menu_open) {
+        SDL_Rect button = failure_button();
+        bool hovered = x >= button.x && x <= button.x + button.w && y >= button.y && y <= button.y + button.h;
+        if (hovered != g.failure_button_hovered) g.failure_button_hovered = hovered, g.dirty = true;
+        return !(hovered && click);
     }
+    if (!g.music || g.menu_open) return !click || click_as_ok();
     for (int i = 0; i < MUSIC_BUTTONS; i++) {
         float cx, r;
         music_button(i, &cx, &r);
         if ((x - cx) * (x - cx) + (y - CONTROLS_Y) * (y - CONTROLS_Y) > (r + 8) * (r + 8)) continue;
         if (g.music_focus != i) g.music_focus = i, g.dirty = true;
         if (click) music_press(i);
-        return;
+        return true;
     }
     if (x >= RIGHT_X - 10 && x <= RIGHT_X + RIGHT_W + 10 && y >= SEEK_Y - 24 && y <= SEEK_Y + 28) {
         if (g.music_focus != MUSIC_SEEK) g.music_focus = MUSIC_SEEK, g.dirty = true;
         if (click && g.status.duration_ns > 0) /* a click on the bar goes there */
             player_seek_to(g.player, (int64_t)(g.status.duration_ns * (double)CLAMP((x - RIGHT_X) / RIGHT_W, 0, 1)));
-        return;
+        return true;
     }
     if (click) music_press(MUSIC_PLAY);
+    return true;
 }
 
 /* Per frame: the bars follow the sound (quick up, slow down), the lyric line, the focus lift. False when

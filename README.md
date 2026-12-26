@@ -63,7 +63,9 @@ file / URL ─► FFmpeg demux (bundled FFmpeg 9.1) ─────────�
   picture silently, with no audio decoder allocated. So DTS is decoded in software.
 - **Older formats** (DivX/XviD, MPEG-1/2, Motion JPEG) get no picture through BUFFERSTREAM. Local
   files in these formats are handed to the TV's own media server, which demuxes and decodes them in
-  hardware.
+  hardware. It only opens local files, so DivX/XviD from anywhere else (a DLNA server, a share read by
+  Outplay itself) is decoded by Outplay in its own process, the way 10-bit H.264 is below. Seeks there
+  decode from the keyframe up to the target, as XviD's keyframes are often ten seconds apart.
 - **10-bit H.264** (Hi10P, common for anime), which LG's decoders can't play, is decoded by Outplay
   up to 1080p: three FFmpeg threads, converted to 8-bit with NEON and drawn with a YUV shader in the
   UI window, timed by the sound played through SDL audio (as music is).
@@ -191,8 +193,8 @@ Works on the TV:
   song). CH+/CH- change songs. A song queues its whole folder; songs don't keep resume points.
 - **Playback:** HEVC 10-bit in hardware, DTS and AAC audio, VobSub, seeking, pause. Surround DTS
   and TrueHD go to the TV as Dolby Digital 5.1. DivX/XviD, MPEG-1/2 and Motion JPEG play from local
-  files through the TV's media server (not with MP2 sound, which it stalls on). 10-bit H.264 plays
-  decoded by Outplay, with stereo sound.
+  files through the TV's media server (not with MP2 sound, which it stalls on). 10-bit H.264, and
+  DivX/XviD that isn't a local file, play decoded by Outplay, with stereo sound.
 - **Track menu:** switches audio and subtitles. Switching audio reopens the file at the same
   position (~0.5 s), because another track can need the other audio path.
 - **Subtitle files:** `Film.srt`, `Film.en.srt`, `Film.English.forced.srt` (also `.ass`, `.ssa`,
@@ -282,6 +284,7 @@ player against a stand-in for the TV's pipeline:
 - 10-bit H.264 decoded in software, with and without sound, including resume and seeking, through
   the decoder helper and in Outplay's own process (the same pictures), and when the helper is missing
   or dies part-way;
+- DivX/XviD decoded in software when it isn't a local file, including exact resume and seeking;
 - the MP2 refusal.
 
 `tests/player_requests.py` runs the same player over a pipeline that keeps

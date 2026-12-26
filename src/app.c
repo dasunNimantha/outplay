@@ -100,7 +100,7 @@ void app_key(const KeyPress *kp) {
 
 void app_pointer(float x, float y, bool click) {
     if (player_screen_is_open()) {
-        player_screen_pointer(x, y, click);
+        if (!player_screen_pointer(x, y, click)) close_player();
         return;
     }
     if (viewer_is_open()) {
