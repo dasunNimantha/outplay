@@ -94,6 +94,7 @@ typedef struct {
     char *share_id;    /* a share still being mounted: location is set once it is */
     int source_index;  /* the top of a network source the owner added: which (servers.json), else -1 */
     EntryList entries;
+    bool has_songs;
     int focus;
     bool loading;
     char error[224]; /* room for the listing's error and the sentence around it */
@@ -868,7 +869,6 @@ static void start_listing(Place *place) {
     }
 }
 
-static bool has_songs(const Place *place);
 static void choose_slideshow_music(void);
 static void close_music_chooser(void);
 
@@ -899,9 +899,12 @@ static void take_finished_listing(void) {
         job->result = (EntryList){0};
         fill_resume_points(&place->entries);
         apply_hidden_folders(place);
+        place->has_songs = false;
+        for (int i = 0; i < place->entries.count && !place->has_songs; i++)
+            place->has_songs = place->entries.items[i].kind == ENTRY_AUDIO;
         /* what the folder holds decides which buttons there are: the focus stays on the same one */
         if (place->focus == FOCUS_HEADER && header_action != HEADER_CRUMB) focus_header_action(header_action);
-        if (g.choosing_music && place->focus == 0 && has_songs(place)) focus_header_action(HEADER_MUSIC);
+        if (g.choosing_music && place->focus == 0 && place->has_songs) focus_header_action(HEADER_MUSIC);
         for (int i = 0; i < MAX_ITEMS; i++) motion_snap(&place->zoom[i], 1);
         if (!job->ok) snprintf(place->error, sizeof place->error, "Couldn't open this folder (%s)", job->error);
         g.dirty = true;
@@ -1466,12 +1469,6 @@ static bool is_slideshow_music(const Place *place) {
     return same;
 }
 
-static bool has_songs(const Place *place) {
-    for (int i = 0; i < place->entries.count; i++)
-        if (place->entries.items[i].kind == ENTRY_AUDIO) return true;
-    return false;
-}
-
 static int header_actions(const Place *place, HeaderAction *out) {
     int count = 0;
     if (!g.choosing_music && place->source_index >= 0) out[count++] = HEADER_EDIT;
@@ -1479,7 +1476,7 @@ static int header_actions(const Place *place, HeaderAction *out) {
     /* While choosing, any folder: its songs can be in the folders below. Not a media server's top,
        where finding the music would mean going through every film first. */
     bool server_top = place->kind == PLACE_UPNP && g.depth == 1;
-    if (has_songs(place) || (g.choosing_music && place->entries.count && !server_top)) out[count++] = HEADER_MUSIC;
+    if (place->has_songs || (g.choosing_music && place->entries.count && !server_top)) out[count++] = HEADER_MUSIC;
     return count;
 }
 
@@ -1686,11 +1683,16 @@ static BrowserAction folder_key(const KeyPress *kp, BrowserChoice *choice) {
     return BROWSER_NOTHING;
 }
 
+/* The viewer moved on: the file waiting for its share is forgotten. */
+static void forget_waiting_file(void) {
+    if (!g.pending.choice.count) return;
+    drop_pending_play();
+    g.toast_until_ms = 0;
+    g.dirty = true;
+}
+
 BrowserAction browser_key(const KeyPress *kp, BrowserChoice *choice) {
-    if (g.pending.choice.count && !kp->repeat) { /* the viewer moved on: the file waiting is forgotten */
-        drop_pending_play();
-        g.toast_until_ms = 0;
-    }
+    if (!kp->repeat) forget_waiting_file();
     if (source_form_is_open()) {
         form_key(kp);
         return BROWSER_NOTHING;
@@ -1780,6 +1782,7 @@ static float crumb_x(int depth) {
 }
 
 BrowserAction browser_pointer(float x, float y, bool click, BrowserChoice *choice) {
+    if (click) forget_waiting_file();
     if (source_form_is_open()) {
         form_action(source_form_pointer(x, y, click));
         return BROWSER_NOTHING;
@@ -2312,7 +2315,7 @@ static void draw_recent_item(const Entry *entry, float x, float y, float w, floa
 
 static const char *music_chooser_advice(void) {
     HeaderAction actions[HEADER_ACTION_COUNT];
-    if (g.depth > 0 && has_songs(current())) return "Choose \"Use this folder\" at the top to play these songs.";
+    if (g.depth > 0 && current()->has_songs) return "Choose \"Use this folder\" at the top to play these songs.";
     if (g.depth > 0 && header_actions(current(), actions)) return "Open a folder, or choose \"Use this folder\" for all the music in it.";
     return "Open the folder with your songs, then choose \"Use this folder\" at the top.";
 }
