@@ -5,6 +5,7 @@
 #include <libavcodec/bsf.h>
 #include <libavformat/avformat.h>
 #include <libavutil/audio_fifo.h>
+#include <libavutil/dovi_meta.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
@@ -21,6 +22,7 @@
 #include <unistd.h>
 
 #include "../../third_party/cJSON.h"
+#include "../capabilities.h"
 #include "../core/util.h"
 #include "../library/media_open.h"
 #include "../library/share_relay.h"
@@ -1366,6 +1368,18 @@ static bool start_pipeline(Player *p, const char *payload) {
     return ok && wait_loaded(p);
 }
 
+static int dolby_vision_profile(const Player *p) {
+    const AVCodecParameters *v = p->video->codecpar;
+    const AVPacketSideData *conf = av_packet_side_data_get(v->coded_side_data, v->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+    if (!conf) return 0;
+    const AVDOVIDecoderConfigurationRecord *dovi = (const AVDOVIDecoderConfigurationRecord *)conf->data;
+    int declared = dolby_vision_profile_to_declare(v->codec_id, dovi->dv_profile, dovi->el_present_flag,
+                                                   capability_dolby_vision());
+    LOGI(TAG, "Dolby Vision profile %d%s: %s", dovi->dv_profile, dovi->el_present_flag ? " with enhancement layer" : "",
+         declared ? "played as Dolby Vision" : "played as its base layer");
+    return declared;
+}
+
 static bool load_pipeline(Player *p, int64_t first_pts_ns) {
     const AVCodecParameters *v = p->video->codecpar;
     LoadParams params = {
@@ -1377,6 +1391,7 @@ static bool load_pipeline(Player *p, int64_t first_pts_ns) {
         .fps_num = p->video->avg_frame_rate.num,
         .fps_den = p->video->avg_frame_rate.den,
         .first_pts_ns = first_pts_ns,
+        .dolby_vision_profile = dolby_vision_profile(p),
     };
     if (p->audio) {
         const AVCodecParameters *a = p->audio->codecpar;

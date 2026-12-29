@@ -78,14 +78,14 @@ else()
   if(HARNESS_FOUND)
     add_executable(player_harness tests/player_harness.c tests/fake_pipeline.c
       src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
-      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c src/library/share_relay.c third_party/cJSON.c)
+      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c src/library/share_relay.c src/capabilities_desktop.c third_party/cJSON.c)
     target_include_directories(player_harness PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(player_harness PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
       ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
     # The same player over a stand-in that keeps time, driven by a script (tests/player_requests.py)
     add_executable(player_script tests/player_script.c tests/paced_pipeline.c
       src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
-      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c src/library/share_relay.c third_party/cJSON.c)
+      src/core/util.c src/core/url.c src/library/vfs.c src/library/sources.c src/library/media_open.c src/library/share_relay.c src/capabilities_desktop.c third_party/cJSON.c)
     target_include_directories(player_script PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(player_script PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
       ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)
@@ -98,7 +98,7 @@ else()
     add_executable(slideshow_music_tests tests/slideshow_music_tests.c tests/fake_pipeline.c src/ui/slideshow_music.c src/ui/settings.c
       src/player/player.c src/player/media_info.c src/player/video_decoder.c src/player/video_frames.c src/player/subtitles.c src/player/spectrum.c
       src/library/entries.c src/library/local.c src/library/hidden.c src/library/upnp.c src/library/vfs.c src/library/sources.c src/library/media_open.c src/library/share_relay.c
-      src/core/util.c src/core/url.c src/core/xml.c src/core/http.c src/core/resume.c third_party/cJSON.c)
+      src/core/util.c src/core/url.c src/core/xml.c src/core/http.c src/core/resume.c src/capabilities_desktop.c third_party/cJSON.c)
     target_include_directories(slideshow_music_tests PRIVATE ${CMAKE_SOURCE_DIR}/build-deps/host/include)
     target_link_libraries(slideshow_music_tests PRIVATE PkgConfig::HARNESS ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libsmb2.a
       ${CMAKE_SOURCE_DIR}/build-deps/host/lib/libnfs.a pthread m dl)

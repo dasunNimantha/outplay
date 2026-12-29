@@ -22,7 +22,12 @@ typedef struct {
     int audio_channels, audio_sample_rate, audio_profile;
     const uint8_t *audio_extradata;
     int audio_extradata_size;
+    int dolby_vision_profile; /* declared to the TV when > 0; see dolby_vision_profile_to_declare */
 } LoadParams;
+
+/* The Dolby Vision profile to declare in the Load payload, or 0 to play the HDR10/SDR base layer.
+ * Only single-layer streams (profiles 5 and 8): a profile 7 enhancement layer needs its RPU converted. */
+int dolby_vision_profile_to_declare(enum AVCodecID codec, int dv_profile, bool el_present, bool tv_supports);
 
 /* malloc'd JSON for StarfishMediaAPIs::Load in BUFFERSTREAM mode. */
 char *build_load_payload(const LoadParams *params);

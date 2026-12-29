@@ -119,6 +119,11 @@ static void append_audio_info(Buf *out, const LoadParams *p) {
     }
 }
 
+int dolby_vision_profile_to_declare(enum AVCodecID codec, int dv_profile, bool el_present, bool tv_supports) {
+    if (!tv_supports || codec != AV_CODEC_ID_HEVC || el_present) return 0;
+    return dv_profile == 5 || dv_profile == 8 ? dv_profile : 0;
+}
+
 bool media_server_video_codec(enum AVCodecID codec) {
     switch (codec) {
     case AV_CODEC_ID_MPEG4:
@@ -199,6 +204,9 @@ char *build_load_payload(const LoadParams *p) {
                (long long)p->first_pts_ns, p->width, p->height);
     if (p->fps_num > 0 && p->fps_den > 0) buf_printf(&out, ",\"videoFpsValue\":%d,\"videoFpsScale\":%d", p->fps_num, p->fps_den);
     buf_printf(&out, "},\"format\":\"RAW\",\"provider\":\"%s\"", p->app_id);
+    if (p->dolby_vision_profile > 0)
+        buf_printf(&out, ",\"DolbyHdrInfo\":{\"encryptionType\":\"clear\",\"profileId\":%d,\"trackType\":\"single\"}",
+                   p->dolby_vision_profile);
     if (p->audio_codec) append_audio_info(&out, p);
     /* No pre-buffering and the TV's default queue sizes (Kodi's values): playback starts on the first frames. */
     buf_puts(&out,

@@ -12,7 +12,7 @@
 
 #define TAG "tv"
 
-static bool g_known, g_root;
+static bool g_known, g_root, g_dolby_vision, g_dolby_vision_known;
 static void (*g_on_done)(void);
 
 static void on_reply(void *context, bool ok, const char *output) {
@@ -43,6 +43,17 @@ static bool on_system_info(LSHandle *handle, LSMessage *message, void *context) 
     return true;
 }
 
+static bool on_configs(LSHandle *handle, LSMessage *message, void *context) {
+    (void)handle, (void)context;
+    cJSON *root = cJSON_Parse(LSMessageGetPayload(message));
+    const cJSON *configs = cJSON_GetObjectItemCaseSensitive(root, "configs");
+    g_dolby_vision = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(configs, "tv.model.supportDolbyVisionHDR"));
+    __atomic_store_n(&g_dolby_vision_known, true, __ATOMIC_RELEASE);
+    LOGI(TAG, "Dolby Vision %s", g_dolby_vision ? "supported" : "not supported (plays as HDR10)");
+    cJSON_Delete(root);
+    return true;
+}
+
 void capabilities_probe(void (*on_done)(void)) {
     g_on_done = on_done;
     LSHandle *handle = platform_luna();
@@ -53,9 +64,20 @@ void capabilities_probe(void (*on_done)(void)) {
                                    NULL, &error)) {
         if (handle) LSErrorFree(&error);
     }
+    LSErrorInit(&error);
+    if (!handle || !LSCallOneReply(handle, "luna://com.webos.service.config/getConfigs",
+                                   "{\"configNames\":[\"tv.model.supportDolbyVisionHDR\"]}", on_configs, NULL, NULL,
+                                   &error)) {
+        if (handle) LSErrorFree(&error);
+        __atomic_store_n(&g_dolby_vision_known, true, __ATOMIC_RELEASE);
+    }
     /* the Homebrew Channel's exec runs as root only on a rooted TV; elsewhere it is refused or absent */
     if (!root_exec("id -u", on_reply, NULL)) on_reply(NULL, false, "");
 }
 
 bool capabilities_known(void) { return g_known; }
 bool capability_root(void) { return g_root; }
+bool capability_dolby_vision(void) {
+    for (int i = 0; i < 150 && !__atomic_load_n(&g_dolby_vision_known, __ATOMIC_ACQUIRE); i++) SDL_Delay(10);
+    return __atomic_load_n(&g_dolby_vision_known, __ATOMIC_ACQUIRE) && g_dolby_vision;
+}

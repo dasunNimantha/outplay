@@ -100,6 +100,26 @@ static void test_payload_aac_and_opus(void) {
     free(payload);
 }
 
+static void test_dolby_vision(void) {
+    CHECK(dolby_vision_profile_to_declare(AV_CODEC_ID_HEVC, 8, false, true) == 8);
+    CHECK(dolby_vision_profile_to_declare(AV_CODEC_ID_HEVC, 5, false, true) == 5);
+    CHECK(dolby_vision_profile_to_declare(AV_CODEC_ID_HEVC, 8, false, false) == 0);
+    CHECK(dolby_vision_profile_to_declare(AV_CODEC_ID_HEVC, 7, true, true) == 0);
+    CHECK(dolby_vision_profile_to_declare(AV_CODEC_ID_AV1, 10, false, true) == 0);
+
+    LoadParams params = {.app_id = "a", .window_id = "w", .video_codec = "H265", .width = 3840, .height = 2160,
+                         .dolby_vision_profile = 8};
+    char *payload = build_load_payload(&params);
+    CHECK_CONTAINS(payload, "\"DolbyHdrInfo\":{\"encryptionType\":\"clear\",\"profileId\":8,\"trackType\":\"single\"}");
+    CHECK_CONTAINS(payload, "\"codec\":{\"video\":\"H265\"}");
+    free(payload);
+
+    params.dolby_vision_profile = 0;
+    payload = build_load_payload(&params);
+    CHECK(strstr(payload, "DolbyHdrInfo") == NULL);
+    free(payload);
+}
+
 static void test_media_server_route(void) {
     CHECK(media_server_video_codec(AV_CODEC_ID_MPEG4));
     CHECK(media_server_video_codec(AV_CODEC_ID_MPEG2VIDEO));
@@ -329,6 +349,7 @@ int main(void) {
     test_payload_hardware_audio();
     test_payload_pcm_and_silent();
     test_payload_aac_and_opus();
+    test_dolby_vision();
     test_media_server_route();
     test_video_frame_convert();
     test_settings();
