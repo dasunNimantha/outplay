@@ -222,12 +222,13 @@ Works on the TV:
   poster and the chosen audio and subtitle tracks, which are used again on resume. They're not kept
   under 30 s or within the last minute. The browser shows "Resume at …", and Red starts over.
 - **HDR:** HDR10 is picked up by the TV from the stream. Dolby Vision profiles 5 and 8 (HEVC) play as
-  Dolby Vision on TVs that report it (`tv.model.supportDolbyVisionHDR`); elsewhere, and for profile 7
-  with its enhancement layer, the HDR10 base layer plays.
+  Dolby Vision on TVs that report it (`tv.model.supportDolbyVisionHDR`). Elsewhere, and for profile 7
+  with its enhancement layer, the base layer plays: HDR10 (profiles 7 and 8.1) or HLG (8.4). Profile 5
+  has no HDR10 picture, so it needs a Dolby Vision TV; on others its colours are wrong.
 
-Not built yet: libass for styled ASS, Dolby Vision profile 7 (its RPU needs converting to profile 8). Plex over DLNA
-works (4K HEVC + E-AC3 tested). Plex has to be added by address, because SSDP can't reach it from
-the TV's Wi-Fi subnet.
+Not built yet: libass for styled ASS, Dolby Vision profile 7 (its RPU needs converting to profile 8).
+Plex over DLNA works (4K HEVC + E-AC3 tested). Plex has to be added by address, because SSDP can't
+reach it from the TV's Wi-Fi subnet.
 
 Remote:
 

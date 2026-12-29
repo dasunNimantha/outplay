@@ -1368,15 +1368,29 @@ static bool start_pipeline(Player *p, const char *payload) {
     return ok && wait_loaded(p);
 }
 
+/* The TV's answer comes at startup; a file opened at launch can get here first. */
+static bool tv_plays_dolby_vision(const Player *p) {
+    for (int waited = 0; capability_dolby_vision() < 0 && !p->stop; waited += 10) {
+        if (waited >= 1500) {
+            capability_dolby_vision_give_up();
+            break;
+        }
+        sleep_ms(10);
+    }
+    return capability_dolby_vision() == 1;
+}
+
 static int dolby_vision_profile(const Player *p) {
     const AVCodecParameters *v = p->video->codecpar;
     const AVPacketSideData *conf = av_packet_side_data_get(v->coded_side_data, v->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
-    if (!conf) return 0;
+    if (!conf || conf->size < sizeof(AVDOVIDecoderConfigurationRecord)) return 0;
     const AVDOVIDecoderConfigurationRecord *dovi = (const AVDOVIDecoderConfigurationRecord *)conf->data;
-    int declared = dolby_vision_profile_to_declare(v->codec_id, dovi->dv_profile, dovi->el_present_flag,
-                                                   capability_dolby_vision());
-    LOGI(TAG, "Dolby Vision profile %d%s: %s", dovi->dv_profile, dovi->el_present_flag ? " with enhancement layer" : "",
-         declared ? "played as Dolby Vision" : "played as its base layer");
+    int declared = dolby_vision_profile_to_declare(v->codec_id, dovi->dv_profile, dovi->el_present_flag, true);
+    if (declared && !tv_plays_dolby_vision(p)) declared = 0;
+    const char *how = declared ? "played as Dolby Vision"
+                      : dovi->dv_profile == 5 ? "no Dolby Vision here, and profile 5 has no HDR10 picture: colours will be wrong"
+                                              : "played as its base layer";
+    LOGI(TAG, "Dolby Vision profile %d%s: %s", dovi->dv_profile, dovi->el_present_flag ? " with enhancement layer" : "", how);
     return declared;
 }
 

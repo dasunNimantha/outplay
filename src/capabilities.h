@@ -9,6 +9,8 @@ void capabilities_probe(void (*on_done)(void));
 bool capabilities_known(void);
 /* Root scripts work (false until known, and on the laptop). */
 bool capability_root(void);
-/* The TV plays Dolby Vision (tv.model.supportDolbyVisionHDR); false on the laptop. Waits up to 1.5 s
- * for the probe's answer, so call it from the player thread, never the main loop that delivers it. */
-bool capability_dolby_vision(void);
+/* Whether the TV plays Dolby Vision (tv.model.supportDolbyVisionHDR): 1 yes, 0 no, -1 not answered yet.
+ * The answer is delivered on the main loop, so never wait for it there. */
+int capability_dolby_vision(void);
+/* Stops waiting: "no" from now on, unless the answer still arrives. */
+void capability_dolby_vision_give_up(void);

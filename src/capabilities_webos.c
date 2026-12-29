@@ -12,7 +12,10 @@
 
 #define TAG "tv"
 
-static bool g_known, g_root, g_dolby_vision, g_dolby_vision_known;
+#define DOLBY_VISION_KEY "tv.model.supportDolbyVisionHDR"
+
+static bool g_known, g_root;
+static int g_dolby_vision = -1;
 static void (*g_on_done)(void);
 
 static void on_reply(void *context, bool ok, const char *output) {
@@ -45,11 +48,16 @@ static bool on_system_info(LSHandle *handle, LSMessage *message, void *context) 
 
 static bool on_configs(LSHandle *handle, LSMessage *message, void *context) {
     (void)handle, (void)context;
-    cJSON *root = cJSON_Parse(LSMessageGetPayload(message));
-    const cJSON *configs = cJSON_GetObjectItemCaseSensitive(root, "configs");
-    g_dolby_vision = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(configs, "tv.model.supportDolbyVisionHDR"));
-    __atomic_store_n(&g_dolby_vision_known, true, __ATOMIC_RELEASE);
-    LOGI(TAG, "Dolby Vision %s", g_dolby_vision ? "supported" : "not supported (plays as HDR10)");
+    const char *payload = LSMessageGetPayload(message);
+    cJSON *root = cJSON_Parse(payload);
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "configs"), DOLBY_VISION_KEY);
+    if (cJSON_IsBool(value)) {
+        __atomic_store_n(&g_dolby_vision, cJSON_IsTrue(value) ? 1 : 0, __ATOMIC_RELEASE);
+        LOGI(TAG, "Dolby Vision %s", cJSON_IsTrue(value) ? "supported" : "not supported");
+    } else {
+        __atomic_store_n(&g_dolby_vision, 0, __ATOMIC_RELEASE);
+        LOGI(TAG, "Dolby Vision unknown, taken as not supported: %s", payload ? payload : "(no reply)");
+    }
     cJSON_Delete(root);
     return true;
 }
@@ -66,10 +74,11 @@ void capabilities_probe(void (*on_done)(void)) {
     }
     LSErrorInit(&error);
     if (!handle || !LSCallOneReply(handle, "luna://com.webos.service.config/getConfigs",
-                                   "{\"configNames\":[\"tv.model.supportDolbyVisionHDR\"]}", on_configs, NULL, NULL,
-                                   &error)) {
+                                   "{\"configNames\":[\"" DOLBY_VISION_KEY "\"]}", on_configs, NULL, NULL, &error)) {
+        LOGI(TAG, "Dolby Vision unknown, taken as not supported: %s",
+             handle && error.message ? error.message : "no luna handle");
         if (handle) LSErrorFree(&error);
-        __atomic_store_n(&g_dolby_vision_known, true, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_dolby_vision, 0, __ATOMIC_RELEASE);
     }
     /* the Homebrew Channel's exec runs as root only on a rooted TV; elsewhere it is refused or absent */
     if (!root_exec("id -u", on_reply, NULL)) on_reply(NULL, false, "");
@@ -77,7 +86,9 @@ void capabilities_probe(void (*on_done)(void)) {
 
 bool capabilities_known(void) { return g_known; }
 bool capability_root(void) { return g_root; }
-bool capability_dolby_vision(void) {
-    for (int i = 0; i < 150 && !__atomic_load_n(&g_dolby_vision_known, __ATOMIC_ACQUIRE); i++) SDL_Delay(10);
-    return __atomic_load_n(&g_dolby_vision_known, __ATOMIC_ACQUIRE) && g_dolby_vision;
+int capability_dolby_vision(void) { return __atomic_load_n(&g_dolby_vision, __ATOMIC_ACQUIRE); }
+void capability_dolby_vision_give_up(void) {
+    int unanswered = -1;
+    if (__atomic_compare_exchange_n(&g_dolby_vision, &unanswered, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        LOGI(TAG, "Dolby Vision: the TV didn't answer, taken as not supported");
 }
