@@ -2,6 +2,13 @@ Outplay is a media player for LG webOS TVs (webOS 5 and later): films and series
 video decoding, music, photos and PDFs, from USB drives, the TV's storage, DLNA servers (Plex,
 Jellyfin, MiniDLNA), SMB shares and NFS exports.
 
+**New in 0.13.1:**
+
+- **Dolby Vision** plays as Dolby Vision on TVs that have it (such as the LG C and G series OLEDs),
+  instead of falling back to HDR10. This covers profiles 5 and 8 in HEVC, which most streaming
+  downloads use. Profile 7 from Blu-ray (with an enhancement layer) still plays as HDR10. TVs
+  without Dolby Vision play the HDR10 picture as before.
+
 **New in 0.13.0:**
 
 - **Older formats from DLNA servers and shares:** DivX, XviD, MPEG-1, MPEG-2 and Motion JPEG play from
@@ -17,16 +24,6 @@ Jellyfin, MiniDLNA), SMB shares and NFS exports.
 
 Interlaced 1080 VC-1 with DTS, TrueHD or WMA Pro sound is at the limit of the TV's processor and may
 drop pictures.
-
-**New in 0.12.0:**
-
-- **Choose slideshow music from Settings:** OK on "Slideshow music" (Settings, Photos and folders)
-  opens a chooser. Open a folder on a drive, share or DLNA server and pick "Use this folder" at the
-  top, or OK on a song in it. A panel beside the folders says what to do and has Cancel. Left/Right on
-  the setting turn the music on or off.
-- **Folders inside the chosen one count too:** an artist's folder plays all its albums. Hidden folders
-  are left out.
-- A slideshow says when the chosen folder has no songs, instead of staying silent.
 
 **Install** `com.dasun.outplay_<version>_arm.ipk` (below):
 
