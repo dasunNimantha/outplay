@@ -196,19 +196,6 @@ void icon_draw(Icon icon, float cx, float cy, float size, Color c) {
 
 /* An arc stroked round a circle from angle `from` over `sweep` (radians, 0 = 12 o'clock, clockwise),
    from short straight pieces with round joints and caps. */
-static void stroke_arc(float cx, float cy, float radius, float from, float sweep, float width, Color c) {
-    int pieces = (int)ceilf(fabsf(sweep) / (6.2831853f / 72)) + 1;
-    float px = cx + sinf(from) * radius, py = cy - cosf(from) * radius;
-    gfx_rrect(px - width / 2, py - width / 2, width, width, width / 2, c);
-    for (int i = 1; i <= pieces; i++) {
-        float angle = from + sweep * i / pieces;
-        float x = cx + sinf(angle) * radius, y = cy - cosf(angle) * radius;
-        thick_line(px, py, x, y, width, c);
-        gfx_rrect(x - width / 2, y - width / 2, width, width, width / 2, c);
-        px = x, py = y;
-    }
-}
-
 void spinner_draw(float cx, float cy, float radius, float phase, Color color) {
     const float width = fmaxf(2.5f, radius * 0.26f), turn = 6.2831853f;
     /* the track as one stroked circle: overlapping pieces would show beads where a faint colour doubles */
@@ -217,5 +204,5 @@ void spinner_draw(float cx, float cy, float radius, float phase, Color color) {
     /* the arc spins while it grows and shrinks; both are periodic in phase, so the wrap is seamless */
     float sweep = (0.12f + 0.58f * (0.5f - 0.5f * cosf(phase * turn))) * turn;
     float head = phase * turn * 2;
-    stroke_arc(cx, cy, radius, head - sweep, sweep, width, color);
+    gfx_arc(cx, cy, radius, head - sweep, sweep, width, color);
 }

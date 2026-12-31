@@ -63,6 +63,9 @@ Tex gfx_tex_create(int w, int h, bool alpha_only, const void *pixels);
 void gfx_tex_update(Tex *t, int x, int y, int w, int h, const void *pixels);
 void gfx_tex_destroy(Tex *t);
 
+/* An arc of a circle with round ends, in one piece; angles in radians, clockwise from the top. */
+void gfx_arc(float cx, float cy, float radius, float from, float sweep, float width, Color c);
+
 /* An 8-bit NV12 picture (tightly packed planes) drawn into the rect; luma NULL redraws the last one.
    sd_colours: BT.601, else BT.709. interlaced: neighbouring lines are blended, so moving edges don't comb. */
 void gfx_video_nv12(const uint8_t *luma, const uint8_t *chroma, int w, int h, bool sd_colours, bool interlaced, float x,

@@ -122,6 +122,16 @@ static const char *FS =
     "float sd(vec2 p, vec2 h, float r){ vec2 q = abs(p) - h + r; return len(max(q,0.0)) + min(max(q.x,q.y),0.0) - r; }\n"
     "void main(){\n"
     "  vec4 c = v_col;\n"
+    /* an arc with round ends: v_local from the centre (px), v_rr = (radius, half width, middle angle),
+       v_ms.y = half the sweep; angles run clockwise from the top */
+    "  if (v_ms.x > 4.5) {\n"
+    "    float da = atan(v_local.x, -v_local.y) - v_rr.z;\n"
+    "    da -= 6.2831853 * floor((da + 3.1415927) / 6.2831853);\n"
+    "    float d;\n"
+    "    if (abs(da) <= v_ms.y) d = abs(len(v_local) - v_rr.x) - v_rr.y;\n"
+    "    else { float e = v_rr.z + sign(da) * v_ms.y; d = len(v_local - v_rr.x * vec2(sin(e), -cos(e))) - v_rr.y; }\n"
+    "    c.a *= clamp(0.5 - d, 0.0, 1.0); gl_FragColor = c; return;\n"
+    "  }\n"
     /* a triangle: v_rr holds the distances (px) to its three edges, positive inside */
     "  if (v_ms.x > 3.5) { c.a *= clamp(min(v_rr.x, min(v_rr.y, v_rr.z)) + 0.5, 0.0, 1.0); gl_FragColor = c; return; }\n"
     "  if (v_ms.x > 2.5) {\n"
@@ -478,6 +488,26 @@ void gfx_line(float x0, float y0, float x1, float y1, float width, Color c) {
         v[i] = (Vtx){cx + ux * la + vx * lc, cy + uy * la + vy * lc, 0.5f, 0.5f, c.r, c.g, c.b, c.a, la, lc, half_l, half_w,
                      half_w, 0, 0};
     }
+    emit(&v[0], &v[1], &v[2], &v[3]);
+}
+
+#define MODE_ARC 5.0f
+
+void gfx_arc(float cx, float cy, float radius, float from, float sweep, float width, Color c) {
+    if (c.a == 0 || width <= 0 || radius <= 0) return;
+    use_tex(g_white);
+    if (g_alpha < 1) c.a = (uint8_t)(c.a * g_alpha);
+    if (g_sx != 1.0f) {
+        cx = g_cx + (cx - g_cx) * g_sx, cy = g_cy + (cy - g_cy) * g_sx;
+        radius *= g_sx, width *= g_sx;
+    }
+    float half_sweep = fminf(fabsf(sweep), 6.2831853f) * 0.5f, middle = from + (sweep < 0 ? -half_sweep : half_sweep);
+    float e = radius + width * 0.5f + 1.0f;
+    float lx[4] = {-e, e, e, -e}, ly[4] = {-e, -e, e, e};
+    Vtx v[4];
+    for (int i = 0; i < 4; i++)
+        v[i] = (Vtx){cx + lx[i], cy + ly[i], 0.5f, 0.5f, c.r, c.g, c.b, c.a, lx[i], ly[i], radius, width * 0.5f, middle, MODE_ARC,
+                     half_sweep};
     emit(&v[0], &v[1], &v[2], &v[3]);
 }
 
