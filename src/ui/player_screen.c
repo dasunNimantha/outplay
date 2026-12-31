@@ -1143,11 +1143,10 @@ static void draw_bottom_bar(int64_t position) {
 static void draw_buffering(void) {
     float t = g.buffering_alpha.value;
     if (t <= 0.01f) return;
-    const float w = 300, h = 96, x = (UI_W - w) / 2, y = (UI_H - h) / 2;
+    const float cx = UI_W / 2.0f, cy = UI_H / 2.0f, radius = 30;
     gfx_alpha(t);
-    gfx_frost_rrect(x, y, w, h, h / 2, HEX(0x2A3142E6), HEX(0x161A25EE));
-    spinner_draw(x + 56, y + h / 2, 14, g.spinner_phase, COLOR_TEXT);
-    text_draw(FONT_SEMIBOLD, 30, x + 96, y + 28, COLOR_TEXT, "Buffering…");
+    spinner_draw(cx, cy + 2, radius, g.spinner_phase, HEX(0x00000066)); /* keeps it visible on a bright picture */
+    spinner_draw(cx, cy, radius, g.spinner_phase, COLOR_TEXT);
     gfx_alpha(1);
 }
 
