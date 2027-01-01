@@ -10,6 +10,9 @@ void app_key(const KeyPress *kp);
 void app_pointer(float x, float y, bool click);
 void app_wheel(int steps);
 void app_text(const char *text);
+/* Whether the pointer spoke last. Lists then stay where they are: pointing moves the focus, and scrolling
+   to follow it would slide the list from under the pointer. */
+bool app_pointing(void);
 /* Returns how long the main loop may sleep (ms) before the next app_tick. */
 int app_tick(void);
 bool app_needs_redraw(void);

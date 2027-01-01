@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "../app.h"
 #include "browser.h"
 
 #include <pthread.h>
@@ -1919,7 +1920,7 @@ static bool animate(float dt) {
         if (g.zone == ZONE_RAIL) scroll = 0;
         else if (focus_bottom - scroll > UI_H - 60) scroll = focus_bottom - (UI_H - 60);
         else if (focus_top - scroll < MAIN_TOP) scroll = focus_top - MAIN_TOP;
-        motion_to(&g.home_scroll, MAX(0, scroll));
+        if (!app_pointing()) motion_to(&g.home_scroll, MAX(0, scroll));
         moving |= motion_step(&g.home_scroll, dt, MOTION_SMOOTH);
     } else {
         Place *place = current();
@@ -1929,7 +1930,7 @@ static bool animate(float dt) {
         float visible = UI_H - GRID_TOP - 40;
         if ((row + 1) * stride - scroll > visible) scroll = (row + 1) * stride - visible;
         if (row * stride < scroll) scroll = row * stride;
-        motion_to(&place->scroll_y, MAX(0, scroll));
+        if (!app_pointing()) motion_to(&place->scroll_y, MAX(0, scroll));
         moving |= motion_step(&place->scroll_y, dt, MOTION_SMOOTH);
         int visible_rows = (int)(visible / stride) + 3;
         int first = MAX(0, (row - visible_rows) * columns), last = MIN(place->entries.count, (row + visible_rows) * columns);

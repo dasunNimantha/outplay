@@ -21,6 +21,7 @@
 static struct {
     char *app_id;
     void (*wake)(void);
+    bool pointing;
     bool quit;
     /* launched with a target: Back from the player or the viewer quits instead of showing the browser */
     bool launched_to_play, launched_to_view;
@@ -84,7 +85,10 @@ static void close_player(void) {
     browser_mark_dirty();
 }
 
+bool app_pointing(void) { return g.pointing; }
+
 void app_key(const KeyPress *kp) {
+    g.pointing = false;
     LOGI(TAG, "key %d%s (wcode %u sym %u)", kp->key, kp->repeat ? " repeat" : "", kp->raw_wcode, kp->raw_sym);
     if (player_screen_is_open()) {
         if (!player_screen_key(kp)) close_player();
@@ -99,6 +103,7 @@ void app_key(const KeyPress *kp) {
 }
 
 void app_pointer(float x, float y, bool click) {
+    g.pointing = !click; /* what was clicked may be scrolled into view */
     if (player_screen_is_open()) {
         if (!player_screen_pointer(x, y, click)) close_player();
         return;
@@ -113,10 +118,12 @@ void app_pointer(float x, float y, bool click) {
 }
 
 void app_wheel(int steps) {
+    g.pointing = false;
     if (!player_screen_is_open() && !viewer_is_open()) browser_wheel(steps);
 }
 
 void app_text(const char *text) {
+    g.pointing = false;
     if (!player_screen_is_open() && !viewer_is_open()) browser_text(text);
 }
 
