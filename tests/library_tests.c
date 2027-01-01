@@ -260,6 +260,7 @@ static void test_display_name(void) {
                        "Season 1 · Episode 5 · The One With The East German Laundry Detergent");
     check_display_name("The Office (US) - S02E10 - Christmas Party.mkv", "The Office (US)",
                        "Season 2 · Episode 10 · Christmas Party");
+    check_display_name("The Bear · S05E01", "The Bear", "Season 5 · Episode 1");
     check_display_name("Blade.Runner.2049.2017.2160p.UHD.BluRay.x265.mkv", "Blade Runner 2049 2017", "");
     check_display_name("holiday_video_2024.mp4", "holiday video 2024", "");
     check_display_name("Song Title.flac", "Song Title", "");

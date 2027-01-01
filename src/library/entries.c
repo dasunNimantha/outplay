@@ -126,8 +126,12 @@ static void tidy_spaces(char *s) {
     }
     while (out > s && out[-1] == ' ') out--;
     *out = 0;
-    /* trailing separators left by the cut, like "Name -" */
-    while (out > s && (out[-1] == '-' || out[-1] == ' ' || out[-1] == '[' || out[-1] == '(')) *--out = 0;
+    /* trailing separators left by the cut, like "Name -" or "Name ·" */
+    for (;;) {
+        if (out > s && (out[-1] == '-' || out[-1] == ' ' || out[-1] == '[' || out[-1] == '(')) *--out = 0;
+        else if (out - s >= 2 && out[-2] == '\xC2' && out[-1] == '\xB7') out -= 2, *out = 0;
+        else break;
+    }
 }
 
 void display_name(const char *filename, char *title, int title_size, char *episode, int episode_size) {
