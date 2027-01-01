@@ -272,22 +272,47 @@ int main(int argc, char **argv) {
     const char *app_id = getenv("APPID");
     app_init(data, target, app_id && *app_id ? app_id : APP_ID, wake);
 
+    int frames = 0;
+    /* the frame rate while something moves, logged every 5 s */
+    int64_t frames_since_ms = mono_ms(), last_swap_ms = 0, draw_total_ms = 0, swap_total_ms = 0, draw_worst_ms = 0;
+    int64_t tick_total_ms = 0;
     while (!app_wants_quit()) {
+        int64_t tick_start = mono_ms();
         int wait = app_tick();
-        if (app_needs_redraw()) {
+        int64_t ticked = mono_ms() - tick_start;
+        bool drew = app_needs_redraw();
+        if (drew) {
             int fw, fh;
             SDL_GL_GetDrawableSize(win, &fw, &fh);
+            if (!last_swap_ms) LOGI(TAG, "drawing at %dx%d", fw, fh);
+            int64_t draw_start = mono_ms();
             app_draw(fw, fh);
             if (g_screenshot_path) {
                 LOGI(TAG, "screenshot %s: %s", g_screenshot_path, gfx_screenshot(g_screenshot_path, fw, fh) ? "saved" : "failed");
                 free(g_screenshot_path);
                 g_screenshot_path = NULL;
             }
+            int64_t drawn = mono_ms();
             SDL_GL_SwapWindow(win);
+            int64_t swapped = mono_ms();
+            if (draw_start - last_swap_ms > 200) /* it was idle: a new run of frames */
+                frames = 0, frames_since_ms = draw_start, draw_total_ms = swap_total_ms = draw_worst_ms = tick_total_ms = 0;
+            last_swap_ms = swapped;
+            draw_total_ms += drawn - draw_start, swap_total_ms += swapped - drawn, tick_total_ms += ticked;
+            draw_worst_ms = MAX(draw_worst_ms, swapped - draw_start), frames++;
+            if (swapped - frames_since_ms >= 5000) {
+                if (frames >= 50)
+                    LOGI(TAG, "frames: %d in %lld ms; ticking %lld ms, drawing %lld ms and swapping %lld ms on average, %lld ms at worst",
+                         frames, (long long)(swapped - frames_since_ms), (long long)(tick_total_ms / frames),
+                         (long long)(draw_total_ms / frames), (long long)(swap_total_ms / frames), (long long)draw_worst_ms);
+                frames = 0, frames_since_ms = swapped, draw_total_ms = swap_total_ms = draw_worst_ms = tick_total_ms = 0;
+            }
         }
         platform_pump();
         SDL_Event ev;
-        if (SDL_WaitEventTimeout(&ev, wait > 0 ? wait : 1)) {
+        /* a frame due at once: the swap already waited for the screen, and SDL's wait sleeps in steps */
+        bool got = wait <= 0 && drew ? SDL_PollEvent(&ev) : SDL_WaitEventTimeout(&ev, wait > 0 ? wait : 1);
+        if (got) {
             handle(&ev, win);
             while (SDL_PollEvent(&ev)) handle(&ev, win);
         }

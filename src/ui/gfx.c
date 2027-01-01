@@ -402,8 +402,61 @@ void gfx_gradient(float x, float y, float w, float h, Color from, Color to, bool
     quad(x, y, w, h, 0, 0, 1, 1, from, 0, 0, 0);
 }
 
+/* A glow this soft changes slowly everywhere, and covers most of the screen: worked out once into a small
+   texture, it draws like an image instead of running the edge shader over every pixel (on the TV's GPU
+   three of them per frame halved the frame rate). Their sizes are fixed, so a few slots are enough. */
+#define GLOW_MIN_SOFT 150.0f
+#define GLOW_SLOTS 12
+#define GLOW_TEXELS_PER_SOFT 16.0f
+static struct {
+    int w, h, radius, soft;
+    Tex tex;
+    unsigned used;
+} g_glows[GLOW_SLOTS];
+static unsigned g_glow_clock;
+
+/* The shader's shadow: alpha = clamp(0.5 - d / soft) at distance d from the rounded rect. */
+static const Tex *glow_tex(float w, float h, float radius, float soft) {
+    int iw = (int)lroundf(w), ih = (int)lroundf(h), ir = (int)lroundf(radius), is = (int)lroundf(soft);
+    int slot = 0;
+    for (int i = 0; i < GLOW_SLOTS; i++) {
+        if (g_glows[i].tex.id && g_glows[i].w == iw && g_glows[i].h == ih && g_glows[i].radius == ir && g_glows[i].soft == is) {
+            g_glows[i].used = ++g_glow_clock;
+            return &g_glows[i].tex;
+        }
+        if (!g_glows[i].tex.id || (g_glows[slot].tex.id && g_glows[i].used < g_glows[slot].used)) slot = i;
+    }
+    float step = soft / GLOW_TEXELS_PER_SOFT, full_w = w + 2 * soft, full_h = h + 2 * soft;
+    int tw = MAX(2, (int)ceilf(full_w / step)), th = MAX(2, (int)ceilf(full_h / step));
+    uint8_t *pixels = malloc((size_t)tw * (size_t)th);
+    if (!pixels) return NULL;
+    float hw = w * 0.5f, hh = h * 0.5f, r = MAX(radius, 1);
+    for (int j = 0; j < th; j++) {
+        float py = -full_h * 0.5f + (j + 0.5f) * full_h / th;
+        for (int i = 0; i < tw; i++) {
+            float px = -full_w * 0.5f + (i + 0.5f) * full_w / tw;
+            float qx = fabsf(px) - hw + r, qy = fabsf(py) - hh + r;
+            float d = hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - r;
+            float a = fminf(fmaxf(0.5f - d / soft, 0), 1);
+            pixels[(size_t)j * (size_t)tw + (size_t)i] = (uint8_t)(a * 255 + 0.5f);
+        }
+    }
+    gfx_tex_destroy(&g_glows[slot].tex);
+    g_glows[slot].tex = gfx_tex_create(tw, th, true, pixels);
+    free(pixels);
+    g_glows[slot].w = iw, g_glows[slot].h = ih, g_glows[slot].radius = ir, g_glows[slot].soft = is;
+    g_glows[slot].used = ++g_glow_clock;
+    return &g_glows[slot].tex;
+}
+
 void gfx_shadow(float x, float y, float w, float h, float radius, float soft, Color c) {
     if (c.a == 0) return;
+    const Tex *glow = soft >= GLOW_MIN_SOFT ? glow_tex(w, h, radius, soft) : NULL;
+    if (glow && glow->id) {
+        use_tex(glow->id);
+        quad(x - soft, y - soft, w + 2 * soft, h + 2 * soft, 0, 0, 1, 1, c, 0, 1.0f, 0);
+        return;
+    }
     use_tex(g_white);
     quad(x, y, w, h, 0, 0, 1, 1, c, MAX(radius, 1), 0, -soft);
 }
