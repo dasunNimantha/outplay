@@ -2,6 +2,13 @@ Outplay is a media player for LG webOS TVs (webOS 5 and later): films and series
 video decoding, music, photos and PDFs, from USB drives, the TV's storage, DLNA servers (Plex,
 Jellyfin, MiniDLNA), SMB shares and NFS exports.
 
+**New in 0.13.4:**
+
+- The file browser draws faster: its large background glows no longer slow down every frame.
+- The buffering spinner also shows while a seek waits for its picture, such as on a slow network share.
+- Loading posters holds up drawing less, and half-written files are cleared from the picture cache.
+- Titles no longer end in a stray "·".
+
 **New in 0.13.3:**
 
 - Moving the Magic Remote's pointer no longer scrolls the file list under it.
