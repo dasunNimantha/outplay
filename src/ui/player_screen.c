@@ -137,10 +137,13 @@ static struct {
     Motion lyric_slide;    /* 1 → 0 as a new line moves up into place */
     Motion button_lift[5];
     Motion buffering_alpha;
+    int64_t seek_since_ms; /* the latest seek asked for */
 } g;
 
 /* No new picture for this long while playing shows "Buffering". */
 #define BUFFERING_AFTER_MS 1200
+/* A seek still waiting for its picture this long: past what's loaded (a stream fetching from there). */
+#define SEEK_BUFFERING_AFTER_MS 700
 
 static void show_toast(const char *text) {
     snprintf(g.toast, sizeof g.toast, "%s", text);
@@ -631,8 +634,12 @@ bool player_screen_key(const KeyPress *kp) {
     if (g.menu_open && menu_key(kp)) return true;
     if (g.status.state == PLAYER_FAILED && kp->key == K_OK) return kp->repeat; /* "Go back" */
     switch (kp->key) {
-    case K_LEFT: player_seek_relative(g.player, -seek_step_ns()), show_osd(); break;
-    case K_RIGHT: player_seek_relative(g.player, seek_step_ns()), show_osd(); break;
+    case K_LEFT:
+    case K_RIGHT:
+        player_seek_relative(g.player, kp->key == K_LEFT ? -seek_step_ns() : seek_step_ns());
+        g.seek_since_ms = mono_ms(); /* held or pressed again: still choosing, not waiting */
+        show_osd();
+        break;
     case K_OK:
     case K_PLAYPAUSE:
     case K_PLAY:
@@ -810,8 +817,9 @@ static bool animate(float dt) {
     motion_to(&g.toast_alpha, mono_ms() < g.toast_until_ms ? 1 : 0);
     moving |= motion_step(&g.toast_alpha, dt, MOTION_SMOOTH);
     moving |= motion_step(&g.pulse, dt, 3.5f);
-    bool buffering = g.status.state == PLAYER_PLAYING && g.status.first_frame_ms > 0 && !g.status.paused &&
-                     !g.status.seeking && player_frame_age_ms(g.player) > BUFFERING_AFTER_MS;
+    bool stalled = g.status.seeking ? mono_ms() - g.seek_since_ms > SEEK_BUFFERING_AFTER_MS
+                                    : !g.status.paused && player_frame_age_ms(g.player) > BUFFERING_AFTER_MS;
+    bool buffering = g.status.state == PLAYER_PLAYING && g.status.first_frame_ms > 0 && stalled;
     motion_to(&g.buffering_alpha, buffering ? 1 : 0);
     moving |= motion_step(&g.buffering_alpha, dt, MOTION_SMOOTH);
     if (g.buffering_alpha.value > 0.01f) {
@@ -834,6 +842,7 @@ static bool music_animate(float dt, int64_t position);
 int player_screen_tick(void) {
     PlayerStatus previous = g.status;
     player_status(g.player, &g.status);
+    if (g.status.seeking && !previous.seeking) g.seek_since_ms = mono_ms();
     if (g.status.state != previous.state || g.status.paused != previous.paused || g.status.seeking != previous.seeking ||
         g.status.subtitle_track_current != previous.subtitle_track_current || g.status.first_frame_ms != previous.first_frame_ms)
         g.dirty = true;
