@@ -84,7 +84,7 @@ static void control_command(const char *command) {
         const char *name;
         Key key;
     } KEY_NAMES[] = {{"up", K_UP}, {"down", K_DOWN}, {"left", K_LEFT}, {"right", K_RIGHT}, {"ok", K_OK},
-                     {"back", K_BACK}, {"backspace", K_BACKSPACE}, {"info", K_INFO}, {"play", K_PLAY}, {"pause", K_PAUSE}, {"red", K_RED}, {"green", K_GREEN},
+                     {"back", K_BACK}, {"backspace", K_BACKSPACE}, {"info", K_INFO}, {"play", K_PLAY}, {"pause", K_PAUSE}, {"red", K_RED}, {"green", K_GREEN}, {"yellow", K_YELLOW}, {"blue", K_BLUE},
                      {"chup", K_CH_UP}, {"chdown", K_CH_DOWN}, {"1", K_1}, {"2", K_2}, {"0", K_0}};
     char name[32] = "";
     if (sscanf(command, "key %31s", name) != 1) return;
