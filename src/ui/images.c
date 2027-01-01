@@ -263,20 +263,26 @@ static void process(Job *j) {
     free(path);
     int ow = 0, oh = 0;
     unsigned char *scaled = px ? fit(px, w, h, &ow, &oh) : NULL;
+    /* Dominant colour: average weighted by saturation, so colourful parts win over white/black. Outside
+       the lock, which every frame's image_get takes. */
+    uint8_t tint[3] = {0};
+    bool tinted = false;
+    if (scaled) {
+        double wr = 0, wg = 0, wb = 0, wsum = 0;
+        for (long i = 0; i < (long)ow * oh; i++) {
+            const unsigned char *p = scaled + i * 4;
+            if (p[3] < 128) continue;
+            int mx = MAX(p[0], MAX(p[1], p[2])), mn = MIN(p[0], MIN(p[1], p[2]));
+            double wgt = (mx - mn) / 255.0 + 0.02;
+            wr += p[0] * wgt, wg += p[1] * wgt, wb += p[2] * wgt, wsum += wgt;
+        }
+        if (wsum > 0) tint[0] = (uint8_t)(wr / wsum), tint[1] = (uint8_t)(wg / wsum), tint[2] = (uint8_t)(wb / wsum), tinted = true;
+    }
     pthread_mutex_lock(&g_mu);
     Entry *e = strmap_get(&g_map, j->url);
     if (e) {
         if (scaled) {
-            /* Dominant colour: average weighted by saturation, so colourful parts win over white/black. */
-            double wr = 0, wg = 0, wb = 0, wsum = 0;
-            for (long i = 0; i < (long)ow * oh; i++) {
-                const unsigned char *p = scaled + i * 4;
-                if (p[3] < 128) continue;
-                int mx = MAX(p[0], MAX(p[1], p[2])), mn = MIN(p[0], MIN(p[1], p[2]));
-                double wgt = (mx - mn) / 255.0 + 0.02;
-                wr += p[0] * wgt, wg += p[1] * wgt, wb += p[2] * wgt, wsum += wgt;
-            }
-            if (wsum > 0) e->tint[0] = (uint8_t)(wr / wsum), e->tint[1] = (uint8_t)(wg / wsum), e->tint[2] = (uint8_t)(wb / wsum);
+            if (tinted) memcpy(e->tint, tint, sizeof tint);
             e->rgba = scaled, e->w = ow, e->h = oh;
             if (g_nready == g_cap_ready) {
                 g_cap_ready = g_cap_ready ? g_cap_ready * 2 : 64;
@@ -345,7 +351,9 @@ static void *prune_cache(void *arg) {
             continue;
         }
         int64_t used = MAX((int64_t)st.st_atime, (int64_t)st.st_mtime) * 1000;
-        if (now - used > CACHE_KEEP_MS || str_ends(path, ".part")) {
+        /* .part and .tmp: left by a write the app was stopped in (a fresh one may be under way now) */
+        bool partial = (str_ends(path, ".part") || str_ends(path, ".tmp")) && now - (int64_t)st.st_mtime * 1000 > 60 * 1000;
+        if (now - used > CACHE_KEEP_MS || partial) {
             unlink(path);
             free(path);
             continue;
